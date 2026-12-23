@@ -212,13 +212,13 @@ test('streams structured Gemini extraction with one transient retry and no crede
     fetchImpl: async (url, options) => {
       requests.push({ url, options });
       if (requests.length === 1) return new Response('busy', { status: 503 });
-      const frames = ['{"intent":"book",', '"party":4}'].map(text =>
+      const frames = ['{"intent":"book","spokenLanguage":"en",', '"party":4}'].map(text =>
         'data: ' + JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }) + '\n\n');
       return new Response(frames.join(''));
     },
   });
   const signal = new AbortController().signal;
-  assert.deepEqual(await extract('book for four', signal, { expected: 'party' }), { intent: 'book', party: 4 });
+  assert.deepEqual(await extract('book for four', signal, { expected: 'party' }), { intent: 'book', spokenLanguage: 'en', party: 4 });
   assert.equal(requests.length, 2);
   const { url, options } = requests[1];
   assert.match(url, /streamGenerateContent\?alt=sse$/);

@@ -14,16 +14,17 @@ const MESSAGES = {
 const STOP = /^(?:(?:thôi|chào|ơi|ly ly(?: ơi)?)[,\s]+)*(?:tạm biệt|kết thúc(?: cuộc gọi)?|cúp máy|goodbye)(?:[,\s]+(?:em|ly ly|nhé|nha|ạ|đi|bye)){0,3}[.!?\s]*$/iu;
 
 function callerLanguage(text, lang, current) {
+  // Numeric answers carry no language signal. Ignore a noisy STT tag on these turns.
+  if (/^[\s\d+().:h-]+$/iu.test(text)) return current;
+  const words = text.toLowerCase().normalize('NFC').match(/\p{L}+/gu) ?? [];
+  if (words.some(word => /[đ\p{M}]/u.test(word.normalize('NFD')))) return 'vi-VN';
   // Multilingual STT normally reports a primary tag. Accept regional tags too.
   if (typeof lang === 'string') {
     const primary = lang.toLowerCase().split('-')[0];
     if (primary === 'en') return 'en-US';
     if (primary === 'vi') return 'vi-VN';
   }
-  // Fall back to the transcript only when the tag is missing or unsupported.
-  const words = text.toLowerCase().normalize('NFC').match(/\p{L}+/gu) ?? [];
-  const vi = words.filter(word => /[đ\p{M}]/u.test(word.normalize('NFD')) ||
-    /^(dat|ban|nguoi|thuc|don|gio|xin|chao|doi|huy|toi|mai|nay|ten|mo|nhe)$/.test(word));
+  const vi = words.filter(word => /^(dat|ban|nguoi|thuc|don|gio|xin|chao|doi|huy|toi|mai|nay|ten|mo|nhe)$/.test(word));
   const en = words.filter(word =>
     /^(the|table|book|booking|menu|hours|cancel|tonight|change|please|english|i|we|you|yes|no|what|hello|hi|open|four|confirm)$/.test(word));
   if (vi.length || en.length) return vi.length >= en.length ? 'vi-VN' : 'en-US';
@@ -80,12 +81,19 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
     if (!text) return;
     if (STOP.test(text) || turns >= maxTurns) return finish();
     if (active) interrupt();
-    const next = callerLanguage(text, message.lang, language);
-    if (next !== language) {
+    let next = callerLanguage(text, message.lang, language);
+    // Resolve the language before speaking, without letting interrupted turns switch voices.
+    const selectLanguage = detected => {
+      if (detected === 'neutral') next = language;
+      if (detected === 'vi') next = 'vi-VN';
+      if (detected === 'en') next = 'en-US';
+      return next;
+    };
+    const useVoice = () => {
+      if (next === language) return;
       language = next;
-      // Leave Deepgram in multi mode for the next utterance, including interruptions.
       send({ type: 'language', ttsLanguage: language });
-    }
+    };
     turns++;
     const owner = new AbortController();
     const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(turnMs)]);
@@ -93,13 +101,14 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
     let pending = '', sent = '';
     const current = () => active === owner && !closed;
     try {
-      for await (const rawPart of respond(text, signal, language)) {
+      for await (const rawPart of respond(text, signal, next, selectLanguage)) {
         if (!current()) return;
         signal.throwIfAborted();
         if (typeof rawPart !== 'string' || !rawPart) continue;
         const part = cleanSpokenChunk(rawPart);
         if (!part) continue;
         if (!pending && !part.trim()) continue;
+        useVoice();
         if (pending) {
           emit(pending, false);
           sent += pending;
@@ -113,6 +122,7 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
       emit(pending || ' ', true);
     } catch {
       if (!current()) return;
+      useVoice();
       logError('turn_fallback', signal.aborted ? 'timeout' : 'request_failed');
       emit(sent ? MESSAGES[language].pause : MESSAGES[language].fallback, true);
     } finally {

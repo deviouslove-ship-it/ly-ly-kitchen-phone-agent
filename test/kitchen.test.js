@@ -49,8 +49,10 @@ async function call(inputs, bookings = new Map(), clock = now) {
 
 test('an English first turn, Vietnamese change during readback, explicit confirmation, edit and cancellation', async () => {
   const c = await call([
+    { intent: 'book', date: full.date, party: 4 },
     { intent: 'details', time: '18:00' },
     { intent: 'details', name: full.name },
+    { intent: 'change', time: '19:00' },
     { intent: 'change', time: '20:00' },
     { intent: 'cancel' }, { intent: 'cancel' },
   ]);
@@ -109,7 +111,7 @@ test('rejects past, invalid, closed and over-capacity slots while keeping other 
   const c = await call([
     { ...full, date: '2027-01-13' }, { date: '2027-02-30' },
     { date: full.date, time: '14:00' }, { time: '22:00' }, { time: '19:30' },
-    { time: '17:00', party: 9 },
+    { time: '17:00', party: 9 }, { intent: 'change', time: '19:00' },
   ]);
   assert.match(await c.say('yesterday'), /past/);
   assert.match(await c.say('February 30'), /invalid/);
@@ -164,7 +166,7 @@ test('another call needs both code and matching contact number to cancel', async
 });
 
 test('menu and hours are bilingual, priced in euros and independent of the draft', async () => {
-  const c = await call([{ intent: 'hours' },
+  const c = await call([{ intent: 'book', date: full.date, party: 4 }, { intent: 'hours' },
     { intent: 'menu' }, { intent: 'more' }, { intent: 'more' }, { intent: 'menu', dish: 2 },
     { time: '19:00', name: 'Lan', phone: full.phone }]);
   await c.say('đặt bàn 4 người tối nay', 'vi');
@@ -198,7 +200,8 @@ test('a caller interrupting an approved write sees the committed booking before 
   const gate = new Promise(resolve => { finish = resolve; });
   const save = bookings.save.bind(bookings);
   bookings.save = async (...args) => { await gate; return save(...args); };
-  const respond = createReceptionist({ extract: async () => full, bookings, now });
+  const turns = [full, { intent: 'change', time: '19:00' }];
+  const respond = createReceptionist({ extract: async () => turns.shift(), bookings, now });
   const first = new AbortController();
   await Array.fromAsync(respond('reserve', first.signal, 'en-US'));
   const approved = Array.fromAsync(respond('yes', first.signal, 'en-US'));
@@ -209,4 +212,97 @@ test('a caller interrupting an approved write sees the committed booking before 
   assert.match((await next)[0], /19:00.*confirm/);
   assert.equal(rows.size, 1);
   assert.equal([...rows.values()][0].time, '18:00');
+});
+
+const initial = { intent: 'book', party: 4, date: full.date, time: '18:00', spokenLanguage: 'vi' };
+
+test('a free-form time correction during the name question keeps the draft despite an incorrect STT tag', async () => {
+  const seen = [];
+  const turns = [initial, { intent: 'change', time: '19:00', spokenLanguage: 'vi' },
+    { intent: 'details', name: 'Lan', spokenLanguage: 'neutral' }];
+  const c = await call(async (text, signal, context) => {
+    seen.push({ text, ...context });
+    return turns.shift();
+  });
+  assert.match(await c.say('Đặt bàn cho bốn người lúc sáu giờ tối', 'vi'), /xin tên/);
+  await c.interrupt();
+  assert.match(await c.say('đổi sang 7h', 'en'), /19 giờ.*xin tên/);
+  assert.equal(seen[1].text, 'đổi sang 7h');
+  assert.equal(seen[1].expected, 'name');
+  assert.equal(seen[1].languageHint, 'vi');
+  assert.deepEqual(seen[1].draft, { party: 4, date: full.date, time: '18:00', hasName: false, hasPhone: false });
+  assert.match(await c.say('Lan', 'en'), /số liên hệ/);
+  assert.match(await c.say(full.phone, 'en'), /4 người.*14 tháng 1.*19 giờ.*Lan.*xác nhận/);
+  assert.equal(c.bookings.size, 0);
+  await c.say('xác nhận', 'vi');
+  assert.equal([...c.bookings.values()][0].time, '19:00');
+  assert.deepEqual(c.output.filter(m => m.type === 'language'), []);
+  assert.deepEqual(c.errors, []);
+});
+
+test('a caller can correct several fields, switch languages or ask to replace an unspecified value at any step', async () => {
+  const seen = [];
+  const turns = [initial,
+    { intent: 'change', needsValue: 'time', spokenLanguage: 'vi' },
+    { intent: 'details', name: 'Mai', spokenLanguage: 'neutral' },
+    { intent: 'change', party: 6, date: '2027-01-15', time: '13:00', spokenLanguage: 'en' },
+    { intent: 'change', needsValue: 'name', spokenLanguage: 'vi' },
+    { intent: 'details', name: 'An', spokenLanguage: 'neutral' },
+    { intent: 'change', needsValue: 'party', spokenLanguage: 'en' },
+    { intent: 'details', party: 3, spokenLanguage: 'en' },
+  ];
+  const c = await call(async (text, signal, context) => {
+    seen.push(context);
+    return turns.shift();
+  });
+  await c.say('đặt bàn 4 người lúc sáu giờ tối', 'vi');
+  assert.match(await c.say('Cho mình chọn giờ khác', 'en'), /mấy giờ/);
+  assert.match(await c.say('8h', 'en'), /20 giờ.*xin tên/);
+  await c.say('Mai', 'en');
+  await c.interrupt();
+  assert.match(await c.say('Actually make it six people tomorrow at one in the afternoon', 'vi'),
+    /6 guests.*January 15.*13:00.*contact number/);
+  assert.equal(seen.at(-1).expected, 'phone');
+  assert.equal(seen.at(-1).draft.time, '20:00');
+  assert.equal(seen.at(-1).draft.hasName, true);
+  assert.ok(!JSON.stringify(seen.at(-1).draft).includes('Mai'));
+  assert.match(await c.say('sua lai ten giup minh', 'en'), /xin tên/);
+  await c.say('An', 'en');
+  assert.match(await c.say(full.phone, 'en'), /6 người.*15 tháng 1.*13 giờ.*An.*xác nhận/);
+  assert.match(await c.say('Actually the party size changed', 'vi'), /How many guests/);
+  assert.match(await c.say('three', 'en'), /3.*January 15.*13:00.*An.*confirm/);
+  assert.equal(c.bookings.size, 0);
+  await c.say('yes');
+  assert.equal([...c.bookings.values()][0].party, 3);
+  assert.deepEqual(c.output.filter(m => m.type === 'language').map(m => m.ttsLanguage), ['en-US', 'vi-VN', 'en-US']);
+  assert.deepEqual(c.errors, []);
+});
+
+test('numeric time corrections at the name step recheck minutes, past times and capacity without model calls', async () => {
+  const c = await call([initial], new Map([['123456', { ...full, code: '123456', time: '19:00', party: 16 }]]));
+  await c.say('đặt bàn lúc sáu giờ tối', 'vi');
+  assert.match(await c.say('7h30'), /giờ tròn/);
+  assert.match(await c.say('22:00'), /giờ tròn/);
+  assert.match(await c.say('14h'), /14 giờ hôm nay đã qua/);
+  assert.match(await c.say('7h'), /còn 0 chỗ/);
+  assert.match(await c.say('8'), /20 giờ.*xin tên/);
+  assert.equal(c.bookings.size, 1);
+  assert.deepEqual(c.errors, []);
+});
+
+test('an unclear edit needs clarification and a verified lookup phone never becomes the new contact', async () => {
+  const a = await call([full, { intent: 'change' }]);
+  await a.say('reserve');
+  assert.match(await a.say('Wait, I need to fix something'), /like to change/);
+  assert.match(await a.say('yes'), /confirm/);
+  assert.equal(a.bookings.size, 0);
+  await a.say('yes');
+  const [code] = a.bookings.keys();
+  const b = await call([{ intent: 'change', needsValue: 'phone', code }], a.bookings);
+  assert.match(await b.say('Change my contact number for this code'), /phone number did you use/);
+  assert.match(await b.say(full.phone), /fictional number/);
+  assert.match(await b.say('2025550100'), /2 0 2 5 5 5 0 1 0 0.*confirm/);
+  assert.equal(a.bookings.get(code).phone, full.phone);
+  await b.say('yes');
+  assert.equal(a.bookings.get(code).phone, '2025550100');
 });
