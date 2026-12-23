@@ -1,0 +1,80 @@
+# Quán Ly Ly — Vietnamese Kitchen
+
+A bilingual restaurant hotline for **Twilio Voice AI Hackathon, Track 1**. Callers can ask about hours and prices, check seats, book a table, change the time or cancel in Vietnamese and English. Switch languages or interrupt during a readback to correct one detail.
+
+This is a fictional restaurant. Use a made-up name and contact number. A confirmation reserves demo seats only. The dedicated Track 1 number is pending.
+
+## Try the hotline
+
+After a separate number is connected, call it from an outside phone. Pick a future time in Vietnam. For a repeatable demo, use tomorrow.
+
+| Step | English | Vietnamese |
+| --- | --- | --- |
+| Check hours | What time do you open? | Quán mở cửa lúc mấy giờ? |
+| Ask about prices | How much is beef pho? | Phở bò bao nhiêu tiền? |
+| Start a booking | Book a table for four tomorrow at six PM. | Đặt bàn bốn người ngày mai lúc sáu giờ tối. |
+| Give fictional details | Demo An. My number is 202 555 0142. | Tên là An. Số điện thoại là 202 555 0142. |
+| Interrupt the readback | Change to seven. | Đổi sang bảy giờ. |
+| Approve the corrected details | Yes, please. | Đúng rồi. |
+| Change the confirmed time | Move it to eight PM. | Đổi sang tám giờ tối. |
+| Approve the update | Confirm. | Xác nhận. |
+| Cancel and confirm separately | Cancel my table. Then say yes. | Hủy bàn giúp mình. Sau đó nói xác nhận. |
+
+Start in either column and switch at any step. Listen for the party size, date, time, name and phone number before confirming. The six-digit code stays the same after an edit. On a later call, provide the code and the matching contact number to look up a reservation on the same running instance.
+
+## Demo restaurant
+
+Open daily from 11 AM to 10 PM, Vietnam time (UTC+7). Each reservation takes one hour and starts on the hour. The server rejects past times, invalid dates, closed slots and parties that exceed the seats left. It checks availability again at confirmation.
+
+| Seating starts | Seats per start time |
+| --- | ---: |
+| 11 AM through 1 PM | 12 |
+| 2 PM through 5 PM | 8 |
+| 6 PM through 9 PM | 16 |
+
+All prices are fictional and in euros. Ask for more to hear the next three dishes.
+
+| Dish | English | Price |
+| --- | --- | ---: |
+| Gỏi cuốn | Fresh spring rolls | €6 |
+| Phở bò | Beef pho | €12 |
+| Bún chả | Grilled pork with rice noodles | €13 |
+| Chả giò | Crispy spring rolls | €7 |
+| Cơm gà | Chicken rice | €11 |
+| Bánh xèo | Vietnamese crispy pancake | €10 |
+| Phở chay | Vegetarian pho | €10 |
+| Đậu hũ sả | Lemongrass tofu | €9 |
+| Chè dừa | Coconut pudding | €5 |
+
+## How it works
+
+This project reuses the MIT-licensed [Call Ly Ly voice transport](https://github.com/deviouslove-ship-it/ly-ly-twilio-hackathon/tree/1f5e815466c94eba3477b4720d77ebfffad982eb). The new Track 1 workflow adds a restaurant menu, structured request extraction, a per-call booking draft, capacity checks, explicit approval and reservation changes.
+
+- Twilio Programmable Voice connects a signed webhook to Conversation Relay. Deepgram Nova-3 stays in multilingual mode. The final prompt language chooses Google TTS in Vietnamese or US English.
+- Gemini streams a structured interpretation of each free-form request. The server waits for the complete result before applying changes. Common short phrases and explicit confirmations are handled locally.
+- The server generates all spoken replies from validated fields and the restaurant data. An interrupted extraction carries the unfinished request into the next turn. An interrupted readback keeps the draft editable.
+- Each process holds confirmed reservations in memory. Past dates are removed on subsequent activity. A cold start or redeploy loses records, and separate instances have independent seat counts. Test changes and cancellation in the same call for a reliable demo. A real restaurant would need shared transactional storage.
+- The app saves no recordings or transcripts. It keeps only the current request and booking state during a call, plus confirmed demo details in process memory. Twilio, Deepgram and Google process call data. Do not share real personal information.
+
+## Run locally
+
+Use Node.js 22 or later. Node 24 is recommended.
+
+```sh
+npm ci
+npm test
+```
+
+Copy `.env.example` to `.env` and fill in the settings listed in [DEPLOY-VERCEL.md](DEPLOY-VERCEL.md). Use a public HTTPS tunnel that forwards WebSocket upgrades to the local port, and set `PUBLIC_BASE_URL` to its origin. Never commit credentials.
+
+```sh
+npm start
+```
+
+The standalone listener defaults to port 3000. Check `GET /healthz`. Only a dedicated test number should send `POST /twilio/voice` to this host. The standalone relay uses `/twilio/relay`. The Vercel deployment uses [different paths under /api](DEPLOY-VERCEL.md).
+
+The defaults are three minutes per call, 18 caller turns, three concurrent calls per instance and nine seconds per model request. Local tests simulate providers and exercise signed HTTP and WebSocket traffic. They cannot verify live audio, model interpretation or carrier reachability.
+
+## License
+
+[MIT](LICENSE)

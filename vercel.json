@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "functions": {
+    "api/twilio/relay.js": { "maxDuration": 240 },
+    "api/twilio/voice.js": { "maxDuration": 15 },
+    "api/healthz.js": { "maxDuration": 10 }
+  }
+}
