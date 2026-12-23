@@ -57,7 +57,9 @@ test('provides a spoken fallback, bounds turns and does not share calls', async 
   assert.equal(next[0].token, 'Chào từ cuộc gọi khác');
 });
 
+const databaseUrl = 'postgresql://demo@db.example.invalid/kitchen';
 const fakeVercelEnv = {
+  DATABASE_URL: databaseUrl,
   PUBLIC_BASE_URL: origin,
   TWILIO_AUTH_TOKEN: authToken,
   GEMINI_API_KEY: 'test-only-key',
@@ -68,6 +70,7 @@ const fakeVercelEnv = {
 
 test('Vercel rejects missing credentials, bad origins and durations beyond its call cap', () => {
   assert.equal(vercelHealth(fakeVercelEnv).ok, true);
+  assert.equal(vercelHealth({ ...fakeVercelEnv, DATABASE_URL: '' }).ok, false);
   assert.deepEqual(vercelHealth({ ...fakeVercelEnv, GEMINI_API_KEY: '' }), {
     ok: false, service: 'ly-ly-kitchen-phone-agent', error: 'configuration_incomplete',
   });
@@ -95,14 +98,19 @@ test('Vercel route modules export the HTTP servers without listening themselves'
   assert.equal(voice.listening, false);
   assert.equal(relay.listening, false);
   const health = (await import('../api/healthz.js')).default;
-  function invoke(method) {
+  const database = t.mock.method(globalThis, 'fetch', async () => Response.json({ fields: [], rows: [] }));
+  async function invoke(method) {
     const res = { setHeader() {}, status(code) { this.code = code; return this; },
       json(json) { this.payload = json; } };
-    health({ method }, res);
+    await health({ method }, res);
     return [res.code, res.payload];
   }
-  assert.deepEqual(invoke('GET'), [200, { ok: true, service: 'ly-ly-kitchen-phone-agent' }]);
-  assert.deepEqual(invoke('POST'), [405, { ok: false }]);
+  assert.deepEqual(await invoke('GET'), [200, { ok: true, service: 'ly-ly-kitchen-phone-agent' }]);
+  assert.deepEqual(await invoke('POST'), [405, { ok: false }]);
+  database.mock.mockImplementation(async () => { throw new Error('unavailable'); });
+  assert.deepEqual(await invoke('GET'), [503, {
+    ok: false, service: 'ly-ly-kitchen-phone-agent', error: 'database_unavailable',
+  }]);
 });
 
 for (const vercel of [false, true]) {
@@ -110,7 +118,7 @@ test((vercel ? 'Vercel' : 'local') + ' HTTP to WebSocket: verifies both signatur
     { timeout: 5000 }, async (t) => {
   const mockedModel = async () => ({ intent: 'hours' });
   const { server, sockets } = vercel ? createVercelServer(fakeVercelEnv, mockedModel)
-    : createLyLyServer({ origin, authToken, maxCalls: 1, maxTurns: 2, callMs: 30_000 }, mockedModel);
+    : createLyLyServer({ origin, authToken, databaseUrl, maxCalls: 1, maxTurns: 2, callMs: 30_000 }, mockedModel);
   server.listen(0, '127.0.0.1');
   t.after(async () => {
     for (const ws of sockets.clients) ws.terminate();
@@ -238,6 +246,7 @@ test('an English caller hears fallback and expiry in English without upstream de
 
 test('trims pasted env credentials and treats blank optional vars as defaults', () => {
   const cfg = vercelSettings({
+    DATABASE_URL: databaseUrl,
     PUBLIC_BASE_URL: '  https://lyly.example.com  ',
     TWILIO_AUTH_TOKEN: '  secret-token\n',
     GEMINI_API_KEY: '  fake-key  ',
@@ -315,7 +324,7 @@ test('accepts signed Twilio webhook with query string and WebSocket upgrade with
 test('terminates unresponsive zombie WebSockets on missed pong and aborts stalled SSE streams',
   { timeout: 5000 }, async (t) => {
   const { server, sockets } = createLyLyServer({
-    origin, authToken, maxCalls: 1, maxTurns: 2, callMs: 30_000, pingMs: 40,
+    origin, authToken, databaseUrl, maxCalls: 1, maxTurns: 2, callMs: 30_000, pingMs: 40,
   }, async () => ({ intent: 'hours' }));
   server.listen(0, '127.0.0.1');
   t.after(async () => {

@@ -8,9 +8,12 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/server.js",
     "test": "node --test",
+    "db:setup": "node --env-file-if-exists=.env scripts/setup-db.js",
+    "test:db": "node --env-file-if-exists=.env scripts/check-db.js",
     "check:vercel": "node scripts/check-vercel.js"
   },
   "dependencies": {
+    "@neondatabase/serverless": "1.2.2",
     "twilio": "6.4.0",
     "ws": "8.23.2"
   }

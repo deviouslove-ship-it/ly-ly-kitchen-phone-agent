@@ -2,11 +2,11 @@
 
 A bilingual restaurant hotline for **Twilio Voice AI Hackathon, Track 1**. Callers can ask about hours and prices, check seats, book a table, change the time or cancel in Vietnamese and English. Switch languages or interrupt during a readback to correct one detail.
 
-This is a fictional restaurant. Use a made-up name and contact number. A confirmation reserves demo seats only. The dedicated Track 1 number is pending.
+This is a fictional restaurant. Use a made-up name and contact number. A confirmation reserves demo seats only. The dedicated Track 1 number is **[+1 978-917-6219](tel:+19789176219)**.
 
 ## Try the hotline
 
-After a separate number is connected, call it from an outside phone. Pick a future time in Vietnam. For a repeatable demo, use tomorrow.
+Call the Track 1 number from an outside phone. Pick a future time in Vietnam. For a repeatable demo, use tomorrow.
 
 | Step | English | Vietnamese |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ After a separate number is connected, call it from an outside phone. Pick a futu
 | Approve the update | Confirm. | Xác nhận. |
 | Cancel and confirm separately | Cancel my table. Then say yes. | Hủy bàn giúp mình. Sau đó nói xác nhận. |
 
-Start in either column and switch at any step. Listen for the party size, date, time, name and phone number before confirming. The six-digit code stays the same after an edit. On a later call, provide the code and the matching contact number to look up a reservation on the same running instance.
+Start in either column and switch at any step. Listen for the party size, date, time, name and phone number before confirming. The six-digit code stays the same after an edit. On a later call, provide the code and the matching contact number to look up, change or cancel a confirmed reservation, including after a new deployment.
 
 ## Demo restaurant
 
@@ -53,8 +53,8 @@ This project reuses the MIT-licensed [Call Ly Ly voice transport](https://github
 - Twilio Programmable Voice connects a signed webhook to Conversation Relay. Deepgram Nova-3 stays in multilingual mode. The final prompt language chooses Google TTS in Vietnamese or US English.
 - Gemini streams a structured interpretation of each free-form request. The server waits for the complete result before applying changes. Common short phrases and explicit confirmations are handled locally.
 - The server generates all spoken replies from validated fields and the restaurant data. An interrupted extraction carries the unfinished request into the next turn. An interrupted readback keeps the draft editable.
-- Each process holds confirmed reservations in memory. Past dates are removed on subsequent activity. A cold start or redeploy loses records, and separate instances have independent seat counts. Test changes and cancellation in the same call for a reliable demo. A real restaurant would need shared transactional storage.
-- The app saves no recordings or transcripts. It keeps only the current request and booking state during a call, plus confirmed demo details in process memory. Twilio, Deepgram and Google process call data. Do not share real personal information.
+- Neon PostgreSQL shares confirmed bookings across calls and Vercel instances. A transaction locks the target slot before rechecking capacity. Changes and cancellations require the same revision that was read back, so an outdated confirmation cannot overwrite a newer one.
+- Each call keeps its own unfinished draft in memory. Only the confirmed date, time, party size, demo name, contact number, reference code and revision reach the database. Cancellation deletes the reservation. A subsequent save removes records for prior dates in Vietnam. No audio or transcript is stored by the app. Twilio, Deepgram and Google process call data. Use fictional details only.
 
 ## Run locally
 
@@ -67,7 +67,10 @@ npm test
 
 Copy `.env.example` to `.env` and fill in the settings listed in [DEPLOY-VERCEL.md](DEPLOY-VERCEL.md). Use a public HTTPS tunnel that forwards WebSocket upgrades to the local port, and set `PUBLIC_BASE_URL` to its origin. Never commit credentials.
 
+Use a dedicated Neon development database for `DATABASE_URL`. Initialize it before the first run. The optional `npm run test:db` command exercises real concurrent writes and cleans up its own demo reservations.
+
 ```sh
+npm run db:setup
 npm start
 ```
 

@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import twilio from 'twilio';
 import { WebSocket, WebSocketServer } from 'ws';
+import { createBookings } from './bookings.js';
 import { createGemini } from './gemini.js';
 import { createReceptionist } from './kitchen.js';
 import { createSession } from './session.js';
@@ -44,13 +45,15 @@ export function settings(env) {
   const authToken = typeof env.TWILIO_AUTH_TOKEN === 'string' ? env.TWILIO_AUTH_TOKEN.trim() : '';
   const apiKey = typeof env.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
   if (!authToken || !apiKey) throw new Error('missing server credentials');
+  const databaseUrl = env.DATABASE_URL?.trim();
+  if (!databaseUrl || !/^postgres(ql)?:$/.test(new URL(databaseUrl).protocol)) throw new Error('invalid DATABASE_URL');
   const rawModel = typeof env.GEMINI_MODEL === 'string' ? env.GEMINI_MODEL.trim() : '';
   const rawVoice = typeof env.TTS_VOICE === 'string' ? env.TTS_VOICE.trim() : '';
   const ttsVoice = rawVoice || DEFAULT_TTS_VOICE;
   if (!/^[a-zA-Z0-9_-]{3,64}$/.test(ttsVoice)) throw new Error('invalid TTS_VOICE');
   const speechTimeout = speechTimeoutValue(env.SPEECH_TIMEOUT_MS);
   return {
-    origin: url.origin, authToken,
+    origin: url.origin, authToken, databaseUrl,
     apiKey, model: rawModel || 'gemini-3.5-flash-lite', ttsVoice, speechTimeout,
     port: integer(env.PORT, 3000, 1, 65535),
     maxCalls: integer(env.MAX_CONCURRENT_CALLS, 3, 1, 30),
@@ -60,7 +63,7 @@ export function settings(env) {
 }
 
 export function createLyLyServer(config, extract = createGemini(config)) {
-  const bookings = new Map();
+  const bookings = createBookings(config.databaseUrl);
   const webhookPath = config.webhookPath ?? WEBHOOK;
   const relayPath = config.relayPath ?? RELAY;
   const wsOrigin = config.origin.replace(/^https:/, 'wss:');

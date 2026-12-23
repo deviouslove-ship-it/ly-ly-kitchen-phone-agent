@@ -6,10 +6,34 @@ import { createSession } from '../src/session.js';
 const now = () => Date.parse('2027-01-14T08:15:00Z'); // 15:15 in Vietnam
 const full = { intent: 'book', date: '2027-01-14', time: '18:00', party: 4, name: 'Demo An', phone: '2025550142' };
 
+function fakeBookings(rows) {
+  return {
+    find(code, phone) {
+      const row = rows.get(code);
+      return row?.phone === phone ? row : undefined;
+    },
+    used({ date, time }, skip) {
+      return [...rows.values()].filter(r => r.date === date && r.time === time && r.code !== skip)
+        .reduce((n, row) => n + row.party, 0);
+    },
+    save(draft, saved, capacity) {
+      if (saved && rows.get(saved.code) !== saved) return { stale: true };
+      const free = capacity - this.used(draft, saved?.code);
+      if (draft.party > free) return { free };
+      const booking = { ...draft, code: saved?.code ?? String(100000 + rows.size), revision: Symbol() };
+      rows.set(booking.code, booking);
+      return { booking };
+    },
+    cancel(saved) {
+      return rows.get(saved.code) === saved && rows.delete(saved.code);
+    },
+  };
+}
+
 async function call(inputs, bookings = new Map(), clock = now) {
   const output = [], errors = [];
   const extract = typeof inputs === 'function' ? inputs : async () => inputs.shift();
-  const respond = createReceptionist({ extract, bookings, now: clock });
+  const respond = createReceptionist({ extract, bookings: fakeBookings(bookings), now: clock });
   const s = createSession({ respond, send: m => output.push(m), onError: (...e) => errors.push(e) });
   await s.onMessage({ type: 'setup', callSid: 'CAdemo' });
   output.length = 0;
@@ -151,4 +175,38 @@ test('menu and hours are bilingual, priced in euros and independent of the draft
   assert.match(await c.say('how much is beef pho'), /Beef pho 12 euros/);
   assert.match(await c.say('seven, Lan and phone'), /4.*January 14.*19:00.*Lan/);
   assert.doesNotMatch(JSON.stringify(c.output), /VND|₫|[*#]/);
+});
+
+
+test('a confirmed change from another call invalidates a pending cancellation', async () => {
+  const a = await call([full, { intent: 'cancel' }]);
+  await a.say('reserve');
+  await a.say('yes');
+  const [code] = a.bookings.keys();
+  await a.say('cancel it');
+  const b = await call([{ intent: 'change', code, phone: full.phone, time: '20:00' }], a.bookings);
+  await b.say('please move my table to eight');
+  assert.match(await b.say('yes'), /updated/);
+  assert.match(await a.say('yes'), /booking has changed/);
+  assert.equal(a.bookings.get(code).time, '20:00');
+});
+
+test('a caller interrupting an approved write sees the committed booking before making changes', async () => {
+  const rows = new Map();
+  const bookings = fakeBookings(rows);
+  let finish;
+  const gate = new Promise(resolve => { finish = resolve; });
+  const save = bookings.save.bind(bookings);
+  bookings.save = async (...args) => { await gate; return save(...args); };
+  const respond = createReceptionist({ extract: async () => full, bookings, now });
+  const first = new AbortController();
+  await Array.fromAsync(respond('reserve', first.signal, 'en-US'));
+  const approved = Array.fromAsync(respond('yes', first.signal, 'en-US'));
+  first.abort();
+  const next = Array.fromAsync(respond('change to seven', new AbortController().signal, 'en-US'));
+  finish();
+  await approved;
+  assert.match((await next)[0], /19:00.*confirm/);
+  assert.equal(rows.size, 1);
+  assert.equal([...rows.values()][0].time, '18:00');
 });

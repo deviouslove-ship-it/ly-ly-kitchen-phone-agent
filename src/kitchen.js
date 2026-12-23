@@ -1,5 +1,3 @@
-import { randomInt } from 'node:crypto';
-
 // Fictional menu. All prices are whole euros.
 const MENU = [
   ['Gỏi cuốn', 'Fresh spring rolls', 6],
@@ -35,14 +33,6 @@ function capacity(time) {
   return 16;
 }
 
-function seatsLeft(bookings, draft, skipCode) {
-  let free = capacity(draft.time);
-  for (const [code, b] of bookings) {
-    if (code !== skipCode && b.date === draft.date && b.time === draft.time) free -= b.party;
-  }
-  return free;
-}
-
 // Common short turns can be resolved without asking the model to infer a date or digits.
 function shortcut(phrase, local, expected) {
   if (/^(?:book a table for (?:four|4) tonight|đặt bàn (?:4|bốn) người tối nay)$/u.test(phrase)) {
@@ -73,14 +63,11 @@ function readback(b, en) {
 
 export function createReceptionist({ extract, bookings, now = Date.now }) {
   // Each socket owns its draft. Only confirmed bookings are shared across calls.
-  let draft = {}, saved, lookup, pending, expected, menuPage = 0, unfinished = '';
+  let draft = {}, saved, lookup, pending, expected, menuPage = 0, unfinished = '', writing;
 
   async function answer(text, signal, en) {
     const say = (vi, english) => en ? english : vi;
     const local = kitchenTime(now);
-    for (const [code, b] of bookings) {
-      if (b.date < local.slice(0, 10)) bookings.delete(code);
-    }
     const phrase = text.toLowerCase().replace(/[.,!?]/g, '').trim();
     const yes = YES.test(phrase);
     const no = NO.test(phrase);
@@ -93,8 +80,7 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
       return say('Em chưa thay đổi gì. Bạn muốn sửa thông tin nào?', 'Nothing has changed. What would you like to adjust?');
     }
     if (confirming && action === 'cancel') {
-      if (bookings.get(saved.code) !== saved) return stale();
-      bookings.delete(saved.code);
+      if (!await bookings.cancel(saved)) return stale();
       saved = undefined;
       draft = {};
       expected = undefined;
@@ -140,7 +126,11 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
       return say('Em có thể giới thiệu món, giờ mở cửa hoặc đặt bàn. Bạn cần gì ạ?',
         'I can help with our menu, hours or reservations. What would you like?');
     }
-    if (saved && bookings.get(saved.code) !== saved) return stale();
+    if (saved && !confirming) {
+      const latest = await bookings.find(saved.code, saved.phone);
+      signal.throwIfAborted();
+      if (latest?.revision !== saved.revision) return stale();
+    }
     if (!saved && !lookup && (intent === 'cancel' || intent === 'change' || request.code)) {
       if (Object.keys(draft).length && intent === 'cancel') {
         draft = {};
@@ -160,8 +150,9 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
           ? say('Em cần kiểm tra đặt bàn. Bạn đọc mã sáu chữ số nhé.', 'Let me look that up. What is the six digit code?')
           : say('Em đã nghe mã. Bạn đọc số điện thoại đã đặt nhé.', 'I have the code. What phone number did you use?');
       }
-      const match = bookings.get(lookup.code);
-      if (!match || match.phone !== lookup.phone) {
+      const match = await bookings.find(lookup.code, lookup.phone);
+      signal.throwIfAborted();
+      if (!match) {
         lookup = undefined;
         expected = undefined;
         return say('Em chưa tìm thấy thông tin khớp. Bạn thử lại mã và số điện thoại nhé.',
@@ -204,16 +195,15 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
       return reject('time', 'Quán nhận bàn vào giờ tròn từ 11 đến 21 giờ. Bạn chọn giờ khác nhé.',
         'We seat on the hour from 11 AM to 9 PM. Could you pick another time?');
     }
-    if (draft.date && draft.time) {
-      if (draft.date + 'T' + draft.time <= kitchenTime(now)) {
-        return reject('time', 'Giờ đó đã qua. Bạn chọn giờ muộn hơn hoặc ngày khác nhé.',
-          'That time has passed. Could you choose a later time or another day?');
-      }
-      const free = seatsLeft(bookings, draft, saved?.code);
-      if (draft.party > free || free === 0) {
-        return reject('time', 'Khung giờ đó còn ' + free + ' chỗ. Bạn chọn giờ khác nhé.',
-          'We have ' + free + ' seats left at that time. Could you choose another hour?');
-      }
+    const expired = () => reject('time', 'Giờ đó đã qua. Bạn chọn giờ muộn hơn hoặc ngày khác nhé.',
+      'That time has passed. Could you choose a later time or another day?');
+    const full = free => reject('time', 'Khung giờ đó còn ' + free + ' chỗ. Bạn chọn giờ khác nhé.',
+      'We have ' + free + ' seats left at that time. Could you choose another hour?');
+    if (draft.date && draft.time && draft.date + 'T' + draft.time <= kitchenTime(now)) return expired();
+    if (!confirming && draft.date && draft.time) {
+      const free = capacity(draft.time) - await bookings.used(draft, saved?.code);
+      signal.throwIfAborted();
+      if (draft.party > free || free === 0) return full(free);
       if (request.intent === 'availability') {
         return say('Khung giờ đó còn ' + free + ' chỗ. Bạn muốn đặt bàn không?',
           'We have ' + free + ' seats available then. Would you like to book?');
@@ -237,14 +227,13 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
       expected = 'confirm details or correct a field';
       return readback(draft, en) + say(' Bạn xác nhận thông tin này chứ?', ' Shall I confirm these details?');
     }
-    // No await between the final capacity check and write. A change reuses its own seats.
-    let code = saved?.code;
     const editing = Boolean(saved);
-    if (!code) {
-      do { code = String(randomInt(100000, 1000000)); } while (bookings.has(code));
-    }
-    saved = { ...draft, code };
-    bookings.set(code, saved);
+    const result = await bookings.save({ ...draft }, saved, capacity(draft.time));
+    if (result.stale) return stale();
+    if (result.expired) return expired();
+    if (result.free != null) return full(result.free);
+    saved = result.booking;
+    const { code } = saved;
     expected = undefined;
     return say(editing ? 'Em đã đổi bàn.' : 'Em đã đặt bàn thử thành công.',
       editing ? 'Your booking is updated.' : 'Your demo table is confirmed.') +
@@ -259,6 +248,17 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
   }
 
   return async function* respond(text, signal, language) {
-    yield await answer(text, signal, language === 'en-US');
+    // A caller can interrupt speech, but an approved database write must settle
+    // before the next turn examines the same draft.
+    if (writing) await writing;
+    signal.throwIfAborted();
+    const committing = pending && YES.test(text.replace(/[.,!?]/g, '').trim());
+    const reply = answer(text, signal, language === 'en-US');
+    if (committing) writing = reply;
+    try {
+      yield await reply;
+    } finally {
+      if (writing === reply) writing = undefined;
+    }
   };
 }
