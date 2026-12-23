@@ -127,6 +127,7 @@ export function createLyLyServer(config, extract = createGemini(config)) {
         welcomeGreeting: GREETING,
         welcomeGreetingInterruptible: 'speech', interruptible: 'speech',
         interruptSensitivity: 'medium',
+        events: 'speaker-events',
         echoPromptFiltering: true,
         partialPrompts: false,
         applicationReconnect: true,

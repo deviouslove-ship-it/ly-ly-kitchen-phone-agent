@@ -69,8 +69,9 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
     const say = (vi, english) => en ? english : vi;
     const local = kitchenTime(now);
     const phrase = text.toLowerCase().normalize('NFC').replace(/[.,!?]/g, '').replace(/\s+/g, ' ').trim();
-    const yes = YES.test(phrase);
-    const no = NO.test(phrase);
+    const followingUp = expected === 'more help';
+    const yes = !followingUp && YES.test(phrase);
+    const no = !followingUp && NO.test(phrase);
     const continuing = Boolean(unfinished);
     const confirming = pending && yes && !continuing;
     const action = pending;
@@ -92,7 +93,7 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
       // Preserve an utterance interrupted while the extractor was still streaming.
       unfinished = (unfinished ? unfinished + '\n' + text : text).slice(-2000);
       try {
-        const quick = !continuing && numericAnswer(phrase, expected);
+        const quick = !followingUp && !continuing && numericAnswer(phrase, expected);
         request = quick || await extract(unfinished, signal, {
           now: local, expected, dishes, hasBooking: Boolean(saved), languageHint: en ? 'en' : 'vi',
           draft: {
@@ -110,6 +111,16 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
     }
     signal.throwIfAborted();
     const { intent } = request;
+    if (intent === 'finish') return { goodbye: true };
+    const emptyDetails = intent === 'details' && !fields.some(key => request[key] != null);
+    if (intent === 'help' || (followingUp && (intent === 'other' || emptyDetails))) {
+      return say('Bạn muốn em hỗ trợ thêm gì ạ?', 'What else can I help you with?');
+    }
+    if (followingUp && intent === 'book') {
+      saved = undefined;
+      draft = {};
+      expected = undefined;
+    }
     if (intent === 'hours') {
       return say('Quán mở cửa mỗi ngày từ 11 giờ đến 22 giờ, theo giờ Việt Nam. Lượt đặt cuối lúc 21 giờ.',
         'We open daily from 11 AM to 10 PM, Vietnam time. Our last seating is at 9 PM.');
@@ -264,10 +275,11 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
     if (result.free != null) return full(result.free);
     saved = result.booking;
     const { code } = saved;
-    expected = undefined;
+    expected = 'more help';
     return say(editing ? 'Em đã đổi bàn.' : 'Em đã đặt bàn thử thành công.',
       editing ? 'Your booking is updated.' : 'Your demo table is confirmed.') +
-      say(' Mã đặt bàn là ', ' Your code is ') + spokenDigits(code) + '.';
+      say(' Mã đặt bàn là ', ' Your code is ') + spokenDigits(code) + '.' +
+      say(' Bạn còn cần em hỗ trợ gì nữa không ạ?', 'Is there anything else I can help you with?');
 
     function stale() {
       saved = undefined;
@@ -286,7 +298,9 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
     const reply = answer(text, signal, language === 'en-US', selectLanguage);
     if (committing) writing = reply;
     try {
-      yield await reply;
+      const result = await reply;
+      if (typeof result === 'string' && expected === 'more help') yield { followUp: true };
+      yield result;
     } finally {
       if (writing === reply) writing = undefined;
     }

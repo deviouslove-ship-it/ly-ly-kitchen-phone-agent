@@ -22,6 +22,8 @@ Call the Track 1 number from an outside phone. Pick a future time in Vietnam. Fo
 
 Try interrupting the name question with “Đổi sang 7h” (“Move it to seven”) or the phone question with “Make that six guests tomorrow at eight.” Listen for the revised details and the next missing field. If you ask to change the time without giving a new one, Ly Ly asks for it and then resumes the booking.
 
+After a successful booking or edit, Ly Ly reads the code and offers further help. Try declining, asking another question or thanking Ly Ly while requesting a change. Gemini interprets the reply in context. If you stay silent for 10 seconds after playback, Ly Ly checks in once. After another 10 seconds of silence following the reminder, Ly Ly says goodbye and disconnects. If playback events are unavailable, backup timers allow additional time for speech.
+
 Start in either column and switch at any step. Listen for the party size, date, time, name and phone number before confirming. The six-digit code stays the same after an edit. On a later call, provide the code and the matching contact number to look up, change or cancel a confirmed reservation, including after a new deployment.
 
 ## Demo restaurant

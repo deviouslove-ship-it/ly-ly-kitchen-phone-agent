@@ -3,15 +3,17 @@ const MESSAGES = {
   'vi-VN': {
     fallback: 'Em chưa nghe rõ. Bạn thử nói lại giúp em nhé.',
     pause: ' Em xin dừng đoạn này ở đây nhé.',
+    reminder: 'Bạn còn ở đó không ạ? Em có thể giúp gì thêm không?',
     goodbye: 'Cảm ơn bạn đã gọi Quán Ly Ly. Hẹn gặp lại bạn!',
   },
   'en-US': {
     fallback: 'Sorry, I missed that. Could you say it again?',
     pause: ' Could you repeat that?',
+    reminder: 'Are you still there? Can I help with anything else?',
     goodbye: 'Thanks for calling Ly Ly. Have a lovely day!',
   },
 };
-const STOP = /^(?:(?:thôi|chào|ơi|ly ly(?: ơi)?)[,\s]+)*(?:tạm biệt|kết thúc(?: cuộc gọi)?|cúp máy|goodbye)(?:[,\s]+(?:em|ly ly|nhé|nha|ạ|đi|bye)){0,3}[.!?\s]*$/iu;
+
 
 function callerLanguage(text, lang, current) {
   // Numeric answers carry no language signal. Ignore a noisy STT tag on these turns.
@@ -53,7 +55,35 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
     active?.abort();
     active = null;
   }
+  let timer, phase, callerSpeaking = false;
+  function clearWait() {
+    clearTimeout(timer);
+    phase = undefined;
+  }
+  function schedule(ms) {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (closed || ending || !phase) return;
+      if (phase === 'goodbye') return finish();
+      if (phase === 'reminder') return goodbye();
+      waitForSpeech('reminder');
+      emit(MESSAGES[language].reminder, true);
+    }, ms);
+    timer.unref?.();
+  }
+  function waitForSpeech(stage) {
+    phase = stage;
+    // A watchdog covers missing playback events. Normal timing starts at TTS completion.
+    schedule(stage === 'goodbye' ? 6000 : stage === 'reminder' ? 15000 : 22000);
+  }
+  function goodbye() {
+    if (closed || ending || phase === 'goodbye') return;
+    interrupt();
+    waitForSpeech('goodbye');
+    send({ type: 'text', token: MESSAGES[language].goodbye, last: true, interruptible: false });
+  }
   function finish() {
+    clearWait();
     if (ending || closed) return;
     interrupt();
     ending = true;
@@ -75,11 +105,34 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
       return;
     }
     if (!ready) return;
-    if (message.type === 'interrupt') return interrupt();
+    if (message.type === 'info') {
+      const speaking = message.value === true || message.value === 'true';
+      const stopped = message.value === false || message.value === 'false';
+      if (!speaking && !stopped) return;
+      if (message.name === 'clientSpeaking' && phase !== 'goodbye') {
+        callerSpeaking = speaking;
+        if (speaking) clearTimeout(timer);
+        else if (phase) schedule(10000);
+      }
+      if (message.name === 'agentSpeaking' && phase) {
+        if (speaking) waitForSpeech(phase);
+        else if (phase === 'goodbye') finish();
+        else if (!callerSpeaking) schedule(10000);
+      }
+      return;
+    }
+    if (phase === 'goodbye') return;
+    if (message.type === 'interrupt') {
+      if (phase && !callerSpeaking) schedule(10000);
+      return interrupt();
+    }
     if (message.type !== 'prompt' || message.last === false || typeof message.voicePrompt !== 'string') return;
     const text = message.voicePrompt.trim().slice(0, 1000);
     if (!text) return;
-    if (STOP.test(text) || turns >= maxTurns) return finish();
+    const wasFollowingUp = Boolean(phase);
+    callerSpeaking = false;
+    clearWait();
+    if (turns >= maxTurns) return finish();
     if (active) interrupt();
     let next = callerLanguage(text, message.lang, language);
     // Resolve the language before speaking, without letting interrupted turns switch voices.
@@ -98,12 +151,20 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
     const owner = new AbortController();
     const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(turnMs)]);
     active = owner;
-    let pending = '', sent = '';
+    let pending = '', sent = '', followUp = false;
     const current = () => active === owner && !closed;
     try {
       for await (const rawPart of respond(text, signal, next, selectLanguage)) {
         if (!current()) return;
         signal.throwIfAborted();
+        if (rawPart?.goodbye) {
+          useVoice();
+          return goodbye();
+        }
+        if (rawPart?.followUp) {
+          followUp = true;
+          continue;
+        }
         if (typeof rawPart !== 'string' || !rawPart) continue;
         const part = cleanSpokenChunk(rawPart);
         if (!part) continue;
@@ -119,10 +180,12 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
       }
       if (!current()) return;
       if (!(sent + pending).trim()) throw new Error('empty');
+      if (followUp) waitForSpeech('question');
       emit(pending || ' ', true);
     } catch {
       if (!current()) return;
       useVoice();
+      if (wasFollowingUp) waitForSpeech('question');
       logError('turn_fallback', signal.aborted ? 'timeout' : 'request_failed');
       emit(sent ? MESSAGES[language].pause : MESSAGES[language].fallback, true);
     } finally {
@@ -132,6 +195,8 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
   return {
     onMessage, finish,
     expire() {
+      if (phase === 'goodbye') return finish();
+      clearWait();
       if (closed || ending) return;
       interrupt();
       ending = true;
@@ -139,6 +204,7 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
       send({ type: 'end' });
     },
     close() {
+      clearWait();
       interrupt();
       closed = true;
     },

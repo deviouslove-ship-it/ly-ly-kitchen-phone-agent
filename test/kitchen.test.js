@@ -38,7 +38,8 @@ async function call(inputs, bookings = new Map(), clock = now) {
   await s.onMessage({ type: 'setup', callSid: 'CAdemo' });
   output.length = 0;
   return {
-    output, bookings, errors,
+    output, bookings, errors, close: s.close,
+    speaker: (name, value) => s.onMessage({ type: 'info', name, value }),
     interrupt: () => s.onMessage({ type: 'interrupt', utteranceUntilInterrupt: 'Table for' }),
     async say(voicePrompt, lang = 'en') {
       await s.onMessage({ type: 'prompt', voicePrompt, lang, last: true });
@@ -305,4 +306,94 @@ test('an unclear edit needs clarification and a verified lookup phone never beco
   assert.equal(a.bookings.get(code).phone, full.phone);
   await b.say('yes');
   assert.equal(a.bookings.get(code).phone, '2025550100');
+});
+
+
+test('Gemini decides when a confirmed caller is done, including short replies and a language switch', async () => {
+  for (const [words, language, farewell] of [['Không', 'vi', /Hẹn gặp lại/], ['I am all set, cheers', 'en', /Thanks for calling/]]) {
+    const contexts = [];
+    const c = await call(async (text, signal, context) => {
+      contexts.push([text, context.expected]);
+      return contexts.length === 1 ? full : { intent: 'finish', spokenLanguage: language };
+    });
+    await c.say('reserve');
+    assert.match(await c.say('yes'), /code.*anything else/i);
+    assert.match(await c.say(words), farewell);
+    assert.deepEqual(contexts[1], [words, 'more help']);
+    assert.equal(c.output.at(-1).interruptible, false);
+    await c.speaker('agentSpeaking', false);
+    assert.equal(c.output.at(-1).type, 'end');
+    assert.equal(c.bookings.size, 1);
+  }
+});
+
+test('after playback, two independent ten-second waits lead to one reminder and a completed goodbye', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const tick = ms => t.mock.timers.tick(ms);
+  const c = await call([full]);
+  await c.say('reserve');
+  tick(30000);
+  assert.match(c.output.at(-1).token, /confirm/);
+  assert.match(await c.say('xác nhận', 'vi'), /Mã đặt bàn.*hỗ trợ/);
+  await c.speaker('agentSpeaking', true);
+  tick(11000);
+  assert.match(c.output.at(-1).token, /Mã đặt bàn/);
+  for (const reply of [/còn ở đó/, /Hẹn gặp lại/]) {
+    await c.speaker('agentSpeaking', false);
+    const size = c.output.length;
+    tick(9999);
+    assert.equal(c.output.length, size);
+    tick(1);
+    assert.match(c.output.at(-1).token, reply);
+    await c.speaker('agentSpeaking', true);
+    tick(2000);
+  }
+  await c.speaker('agentSpeaking', false);
+  tick(30000);
+  assert.equal(c.output.at(-1).type, 'end');
+  assert.equal(c.output.filter(m => m.type === 'end').length, 1);
+  assert.equal(c.bookings.size, 1);
+});
+
+test('speech prevents timeout and a new request takes priority over thanks, even after a reminder', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const tick = ms => t.mock.timers.tick(ms);
+  const c = await call([full, { intent: 'help', spokenLanguage: 'en' },
+    { intent: 'change', time: '20:00', spokenLanguage: 'vi' }]);
+  await c.say('reserve');
+  await c.say('yes');
+  await c.speaker('agentSpeaking', false);
+  tick(10000);
+  assert.match(c.output.at(-1).token, /still there/);
+  await c.speaker('agentSpeaking', false);
+  tick(9900);
+  await c.speaker('clientSpeaking', true);
+  tick(15000);
+  assert.match(await c.say('yes'), /What else/);
+  await c.interrupt();
+  assert.match(await c.say('Cảm ơn, mà cho mình dời lại hai tiếng nhé'), /20 giờ.*xác nhận/);
+  tick(40000);
+  assert.match(c.output.at(-1).token, /xác nhận/);
+  assert.equal([...c.bookings.values()][0].time, '18:00');
+  await c.say('xác nhận', 'vi');
+  assert.match(c.output.at(-1).token, /đổi bàn.*hỗ trợ/);
+  c.close();
+  const size = c.output.length;
+  tick(60000);
+  assert.equal(c.output.length, size);
+});
+
+
+test('missing playback events still lead to a reminder, a goodbye and a single end', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const c = await call([full]);
+  await c.say('reserve');
+  await c.say('yes');
+  t.mock.timers.tick(25000);
+  assert.match(c.output.at(-1).token, /still there/);
+  t.mock.timers.tick(20000);
+  assert.match(c.output.at(-1).token, /Thanks for calling/);
+  t.mock.timers.tick(8000);
+  assert.equal(c.output.at(-1).type, 'end');
+  assert.equal(c.bookings.size, 1);
 });

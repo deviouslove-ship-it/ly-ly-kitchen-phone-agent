@@ -275,7 +275,8 @@ test('handles natural Vietnamese farewells, strips markdown, and logs Twilio err
     send: m => output.push(m),
     onError: (code, detail) => errors.push([code, detail]),
     async *respond() {
-      yield '**Phở bò** giá *12 euro*.';
+      if (output.length) yield { goodbye: true };
+      else yield '**Phở bò** giá *12 euro*.';
     },
   });
   await startCall(s, output);
@@ -287,7 +288,9 @@ test('handles natural Vietnamese farewells, strips markdown, and logs Twilio err
     type: 'text', token: 'Phở bò giá 12 euro.', last: true, interruptible: true,
   });
   await s.onMessage(prompt('Tạm biệt Ly Ly nhé'));
-  assert.deepEqual(output[1], { type: 'end' });
+  assert.match(output[1].token, /Hẹn gặp lại/);
+  await s.onMessage({ type: 'info', name: 'agentSpeaking', value: false });
+  assert.deepEqual(output[2], { type: 'end' });
 });
 
 test('accepts signed Twilio webhook with query string and WebSocket upgrade with trailing slash',
