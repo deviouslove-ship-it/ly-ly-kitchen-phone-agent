@@ -796,3 +796,31 @@ test('a semantically unrelated or ambiguous answer cannot become a booking field
   assert.equal(c.bookings.size,1);
   c.close();
 });
+
+test('partial recognition cannot commit a reservation; the entire final utterance determines intent',async()=>{
+  const rows=new Map(),out=[],metrics=[],calls=[];
+  const respond=createReceptionist({bookings:fakeBookings(rows),now,extract:async(text)=>{
+    calls.push(text);if(calls.length===1)return {...full,spokenLanguage:'vi'};
+    return {intent:'change',relation:'corrects_prior',time:'19:00',spokenLanguage:'vi'};
+  }});
+  const s=createSession({respond,send:m=>out.push(m),onTiming:(event,data)=>metrics.push([event,data])});
+  await s.onMessage({type:'setup',callSid:'CApartial'});
+  const say=async (voicePrompt,last=true,turnState='end')=>s.onMessage({type:'prompt',voicePrompt,lang:'vi',last,turnState});
+  await say('Đặt bàn cho bốn người');
+  assert.match(out.at(-1).token,/Quý khách xác nhận/);
+  const spoken=out.length;
+  await say('Anh xác nhận',false,'start');
+  await say('Anh xác nhận nhưng',false,'interim');
+  assert.equal(out.length,spoken);assert.equal(rows.size,0);
+  await say('Anh xác nhận nhưng đổi sang bảy giờ',true,'end');
+  assert.match(out.at(-1).token,/19 giờ.*xác nhận/);assert.equal(rows.size,0);
+  assert.equal(calls.length,2);
+  const stat=metrics.filter(([e])=>e==='stt_final').at(-1)[1];
+  assert.equal(stat.partialCount,2);assert.ok(stat.finalChars>stat.longestPartial);
+  assert.doesNotMatch(JSON.stringify(stat),/Anh|xác nhận|bảy giờ/);
+  await say('Anh xác nhận',false,'interim');await say('',true,'end');
+  assert.equal(rows.size,0);assert.equal(calls.length,2); // don't trust a fragment or echo
+  await say('Anh xác nhận',true,'end');assert.equal(rows.size,1);
+  assert.equal([...rows.values()][0].time,'19:00');
+  s.close();
+});

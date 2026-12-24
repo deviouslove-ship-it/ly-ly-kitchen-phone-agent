@@ -32,6 +32,7 @@ function clipOnBoundary(text, remaining) {
 export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, slowAcknowledgmentMs = 1300, onError, onTiming, clock = () => performance.now() }) {
   let ready = false, closed = false, ending = false, turns = 0, active = null;
   let language = 'vi-VN', slowTimer, timing, clientEndAt;
+  let partialCount = 0, longestPartial = 0;
   const reportTiming = (event, value) => { try { onTiming?.(event, value); } catch { /* metrics must never interrupt the caller */ } };
   const logError = onError ?? ((code, detail) => {
     console.error(`[ly-ly-kitchen-phone-agent] ${code}${detail ? ': ' + detail : ''}`);
@@ -122,8 +123,17 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, slo
       if (phase && !callerSpeaking) schedule(10000);
       return interrupt();
     }
-    if (message.type !== 'prompt' || message.last === false || typeof message.voicePrompt !== 'string') return;
+    if (message.type !== 'prompt' || typeof message.voicePrompt !== 'string') return;
     const text = message.voicePrompt.trim().slice(0, 1000);
+    if (message.last === false || message.turnState === 'start' || message.turnState === 'interim') {
+      if (text) { partialCount = Math.min(100,partialCount + 1); longestPartial = Math.max(longestPartial,text.length); }
+      return; // NEVER send partial/eager text to model, booking writes, or story state.
+    }
+    const stats = { turn: turns + 1, partialCount, longestPartial, finalChars:text.length,
+      finalWords:text ? text.split(/\s+/).length : 0 };
+    partialCount = longestPartial = 0;
+    reportTiming('stt_final', stats);
+    // Empty finals can be echo/noise. Never replay or confirm from a partial.
     if (!text) return;
     const wasFollowingUp = Boolean(phase);
     callerSpeaking = false;

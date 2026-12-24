@@ -19,8 +19,8 @@ Set the following variables for Production. Enter credentials through Vercel's s
 | `DATABASE_URL` | Neon connection string supplied by the integration. Keep it private. |
 | `GEMINI_API_KEY` | Secret for a Gemini project with streaming model access. |
 | `GEMINI_MODEL` | Optional. Defaults to `gemini-3.5-flash-lite`. The model must support structured JSON streaming. |
-| `TTS_VOICE` | Optional Vietnamese voice, default `vi-VN-Wavenet-A`. English uses `en-US-Wavenet-F`. |
-| `SPEECH_TIMEOUT_MS` | Optional. Defaults to 850. Accepts 600–5000 or `auto`. |
+| `TTS_VOICE_PROFILE` | Default `kore`: `vi-VN-Chirp3-HD-Kore`, `en-US-Chirp3-HD-Kore`. Set `legacy` to roll back WaveNet; use `custom` to activate optional `TTS_VOICE` and `TTS_EN_VOICE`. |
+| `SPEECH_TIMEOUT_MS` | Optional. Defaults to 1500. Accepts 600–5000 or `auto`; semantic profile floors numeric values at 1200. `STT_TURN_DETECTION=false` rolls back the semantic endpointer. |
 | `MAX_CALL_SECONDS` | Optional. Defaults to 180. Vercel allows 30–210 with a 240-second relay timeout. |
 | `MAX_TURNS`, `MAX_CONCURRENT_CALLS` | Optional. Defaults to 18 turns per call and three sockets per instance. |
 

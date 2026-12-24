@@ -6,29 +6,18 @@ import { createBookings } from './bookings.js';
 import { createGemini } from './gemini.js';
 import { createReceptionist } from './kitchen.js';
 import { createSession } from './session.js';
+import { recognitionSettings, recognitionAttributes } from './recognition.js';
+import { voiceSettings, DEFAULT_TTS_VOICE, DEFAULT_ENGLISH_VOICE } from './voice.js';
 
 const WEBHOOK = '/twilio/voice';
 const RELAY = '/twilio/relay';
 const GREETING = 'Dạ, em là Ly Ly của Quán Ly Ly. Rất vui được gặp quý khách! Mình xem thực đơn hay đặt bàn thử trước ạ?';
-const DEFAULT_TTS_VOICE = 'vi-VN-Wavenet-A';
-const DEFAULT_SPEECH_TIMEOUT = '850';
 const SPEECH_HINTS = [
-  'Quán Ly Ly', 'đặt bàn', 'bốn người', 'tối nay', 'đổi sang bảy giờ', 'hủy bàn', 'xác nhận',
-  'giờ mở cửa', 'thực đơn', 'phở bò', 'bún chả', 'tạm biệt', 'Ly Ly Vietnamese Kitchen',
-  'book a table', 'for four tonight', 'change to seven', 'cancel my booking', 'confirm',
+  'Quán Ly Ly', 'đặt bàn', 'đặt chỗ', 'số khách', 'đổi ngày', 'đổi giờ', 'hủy bàn', 'xác nhận', 'đồng ý', 'mã đặt bàn', 'số điện thoại',
+  'giờ mở cửa', 'thực đơn', 'phở bò', 'bún chả', 'món chay', 'dị ứng', 'tạm biệt', 'Ly Ly Vietnamese Kitchen',
+  'book a table', 'party size', 'change reservation', 'cancel my booking', 'confirm', 'booking code', 'phone number', 'reservation',
   'opening hours', 'menu', 'euros', 'goodbye',
 ].join(', ');
-
-function speechTimeoutValue(value) {
-  const raw = typeof value === 'string' ? value.trim() : '';
-  if (!raw) return DEFAULT_SPEECH_TIMEOUT;
-  if (raw.toLowerCase() === 'auto') return 'auto';
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed < 600 || parsed > 5000) {
-    throw new Error('invalid SPEECH_TIMEOUT_MS');
-  }
-  return String(parsed);
-}
 
 function integer(value, fallback, min, max) {
   const raw = typeof value === 'string' ? value.trim() : value;
@@ -48,13 +37,11 @@ export function settings(env) {
   const databaseUrl = env.DATABASE_URL?.trim();
   if (!databaseUrl || !/^postgres(ql)?:$/.test(new URL(databaseUrl).protocol)) throw new Error('invalid DATABASE_URL');
   const rawModel = typeof env.GEMINI_MODEL === 'string' ? env.GEMINI_MODEL.trim() : '';
-  const rawVoice = typeof env.TTS_VOICE === 'string' ? env.TTS_VOICE.trim() : '';
-  const ttsVoice = rawVoice || DEFAULT_TTS_VOICE;
-  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(ttsVoice)) throw new Error('invalid TTS_VOICE');
-  const speechTimeout = speechTimeoutValue(env.SPEECH_TIMEOUT_MS);
+  const voices = voiceSettings(env);
+  const recognition = recognitionSettings(env);
   return {
     origin: url.origin, authToken, databaseUrl,
-    apiKey, model: rawModel || 'gemini-3.5-flash-lite', ttsVoice, speechTimeout,
+    apiKey, model: rawModel || 'gemini-3.5-flash-lite', ...voices, ...recognition,
     port: integer(env.PORT, 3000, 1, 65535),
     maxCalls: integer(env.MAX_CONCURRENT_CALLS, 3, 1, 30),
     callMs: integer(env.MAX_CALL_SECONDS, 180, 30, 600) * 1000,
@@ -129,12 +116,11 @@ export function createLyLyServer(config, extract = createGemini(config)) {
         interruptSensitivity: 'medium',
         events: 'speaker-events',
         echoPromptFiltering: true,
-        partialPrompts: false,
         applicationReconnect: true,
-        speechTimeout: config.speechTimeout ?? DEFAULT_SPEECH_TIMEOUT,
+        ...recognitionAttributes(config),
       });
       relay.language({ code: 'vi-VN', ...vietnamese });
-      relay.language({ code: 'en-US', ttsProvider: 'Google', voice: 'en-US-Wavenet-F' });
+      relay.language({ code: 'en-US', ttsProvider: 'Google', voice: config.englishVoice ?? DEFAULT_ENGLISH_VOICE });
       return respondHTTP(res, 200, 'text/xml; charset=utf-8', xml.toString());
     } catch (err) {
       console.error('[ly-ly-kitchen-phone-agent] webhook error:', err instanceof Error ? err.message : 'bad_request');

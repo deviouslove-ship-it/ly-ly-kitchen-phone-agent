@@ -145,7 +145,7 @@ test((vercel ? 'Vercel' : 'local') + ' HTTP to WebSocket: verifies both signatur
   assert.match(relayTag, /speechModel="nova-3-general"/);
   assert.match(relayTag, /ttsLanguage="vi-VN"/);
   assert.match(relayTag, /ttsProvider="Google"/);
-  assert.match(relayTag, /voice="vi-VN-Wavenet-A"/);
+  assert.match(relayTag, /voice="vi-VN-Chirp3-HD-Kore"/);
   assert.match(relayTag, /hints="[^"]*đặt bàn[^"]*thực đơn[^"]*book a table[^"]*menu/);
   assert.doesNotMatch(relayTag, /\slanguage=/);
   assert.match(twiml, /welcomeGreeting="Dạ, em là Ly Ly[^"]*Quán Ly Ly[^"]*đặt bàn/);
@@ -154,7 +154,7 @@ test((vercel ? 'Vercel' : 'local') + ' HTTP to WebSocket: verifies both signatur
   const languages = twiml.match(/<Language\s[^>]+>/g);
   assert.equal(languages.length, 2);
   for (const [code, voice] of [
-    ['vi-VN', 'vi-VN-Wavenet-A'], ['en-US', 'en-US-Wavenet-F'],
+    ['vi-VN', 'vi-VN-Chirp3-HD-Kore'], ['en-US', 'en-US-Chirp3-HD-Kore'],
   ]) {
     const tag = languages.find(tag => tag.includes('code="' + code + '"'));
     assert.doesNotMatch(tag, /transcriptionProvider=|speechModel=|transcriptionLanguage=/);
@@ -162,10 +162,15 @@ test((vercel ? 'Vercel' : 'local') + ' HTTP to WebSocket: verifies both signatur
     assert.match(tag, /ttsProvider="Google"/);
   }
   assert.match(twiml, /echoPromptFiltering="true"/);
-  assert.match(twiml, /partialPrompts="false"/);
+  assert.match(twiml, /partialPrompts="true"/);
   assert.match(twiml, /applicationReconnect="true"/);
-  assert.match(twiml, /speechTimeout="850"/);
-  assert.ok(!twiml.includes('reportInputDuringAgentSpeech="speech"'));
+  assert.match(twiml, /speechTimeout="1500"/);
+  assert.match(twiml, /turnDetection="true"/);
+  assert.match(twiml, /turnMinSilence="500"/);
+  assert.match(twiml, /eotThreshold="0.85"/);
+  assert.match(twiml, /includeInPrompt="turn-state"/);
+  assert.match(twiml, /partialPromptOnHangup="false"/);
+  assert.match(twiml, /reportInputDuringAgentSpeech="none"/);
   assert.ok(twiml.includes('wss://lyly.example.com' + relay));
   const wrongPath = twilio.getExpectedTwilioSignature(authToken, origin + '/wrong', params);
   assert.equal((await fetch(local + webhook, { method: 'POST', body, headers: {
@@ -262,7 +267,16 @@ test('trims pasted env credentials and treats blank optional vars as defaults', 
   assert.equal(cfg.callMs, 180_000);
   assert.equal(cfg.maxCalls, 3);
   assert.equal(cfg.maxTurns, 18);
-  assert.equal(cfg.speechTimeout, '850');
+  assert.equal(cfg.speechTimeout, '1500');
+  assert.equal(cfg.turnDetection,true);
+  assert.equal(cfg.ttsVoice,'vi-VN-Chirp3-HD-Kore');
+  assert.equal(cfg.englishVoice,'en-US-Chirp3-HD-Kore');
+  assert.equal(vercelSettings({ ...fakeVercelEnv,TTS_VOICE:'vi-VN-Wavenet-A' }).ttsVoice,'vi-VN-Chirp3-HD-Kore');
+  assert.equal(vercelSettings({ ...fakeVercelEnv,TTS_VOICE_PROFILE:'legacy' }).ttsVoice,'vi-VN-Wavenet-A');
+  assert.equal(vercelSettings({ ...fakeVercelEnv,TTS_VOICE_PROFILE:'legacy' }).englishVoice,'en-US-Wavenet-F');
+  assert.throws(()=>vercelSettings({...fakeVercelEnv,TTS_VOICE_PROFILE:'unsupported'}),/invalid TTS_VOICE_PROFILE/);
+  assert.equal(vercelSettings({ ...fakeVercelEnv,SPEECH_TIMEOUT_MS:'850' }).speechTimeout,'1200');
+  assert.equal(vercelSettings({ ...fakeVercelEnv,SPEECH_TIMEOUT_MS:'850',STT_TURN_DETECTION:'false' }).speechTimeout,'850');
   assert.equal(vercelSettings({ ...fakeVercelEnv, SPEECH_TIMEOUT_MS: 'auto' }).speechTimeout, 'auto');
   assert.equal(vercelSettings({ ...fakeVercelEnv, SPEECH_TIMEOUT_MS: '1200' }).speechTimeout, '1200');
   assert.throws(() => vercelSettings({ ...fakeVercelEnv, SPEECH_TIMEOUT_MS: '200' }));
