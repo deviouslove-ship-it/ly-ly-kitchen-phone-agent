@@ -397,3 +397,157 @@ test('missing playback events still lead to a reminder, a goodbye and a single e
   assert.equal(c.output.at(-1).type, 'end');
   assert.equal(c.bookings.size, 1);
 });
+
+test('specific menu invitation accepts yes without committing or guessing details', async () => {
+  const c = await call([{ intent: 'menu', dish: 2 }, { intent: 'details', party: 4, date: full.date, time: full.time }]);
+  assert.match(await c.say('phở bò bao nhiêu tiền', 'vi'), /12 euro.*đặt bàn/);
+  assert.match(await c.say('Đúng rồi', 'vi'), /mấy người/);
+  assert.equal(c.bookings.size, 0);
+  assert.match(await c.say('bốn người tối nay lúc sáu giờ', 'vi'), /tên/);
+  assert.equal(c.bookings.size, 0);
+  c.close();
+});
+
+test('repeat on a later call authenticates code and phone and only reads the booking', async () => {
+  const rows = new Map([['123456', { ...full, code: '123456', revision: 'r1' }]]);
+  const c = await call([{ intent: 'repeat' }, { intent: 'details', phone: '2025550199' }], rows);
+  assert.match(await c.say('check my reservation'), /six digit code/);
+  assert.match(await c.say('123456'), /phone number/);
+  assert.match(await c.say('my number is 2025550199'), /could not match/);
+  assert.match(await c.say('123456'), /phone number/);
+  const reply = await c.say(full.phone);
+  assert.match(reply, /Table for 4.*18:00.*Your code is 1 2 3 4 5 6/);
+  assert.equal(rows.get('123456').revision, 'r1');
+  c.close();
+});
+
+test('availability question across turns asks date and time, reads actual occupancy and offers booking', async () => {
+  const rows = new Map([['123456', { ...full, code: '123456', party: 6 }]]);
+  const c = await call([
+    { intent: 'availability' }, { intent: 'details', date: full.date },
+    { intent: 'availability', party: 3, time: '18:00' }
+  ], rows);
+  assert.match(await c.say('Do you have a table?'), /What day/);
+  assert.match(await c.say('today'), /What time/);
+  assert.match(await c.say('six pm for three'), /10 seats.*Would you like to book/);
+  assert.match(await c.say('yes'), /demo name/);
+  assert.equal(rows.size, 1);
+  c.close();
+});
+
+test('full slots offer only genuinely available future alternatives; never book one automatically', async () => {
+  const rows = new Map([
+    ['123456', { ...full, code: '123456', party: 16 }],
+    ['234567', { ...full, code: '234567', party: 16, time: '19:00' }],
+  ]);
+  const c = await call([{ intent: 'book', party: 4, date: full.date, time: full.time }], rows);
+  const answer = await c.say('Book a table for four at six');
+  assert.match(answer, /0 seats left/);
+  assert.match(answer, /17:00/);
+  assert.doesNotMatch(answer, /19:00/);
+  assert.equal(rows.size, 2);
+  c.close();
+});
+
+test('unrelated speech keeps missing field; noise and weak acknowledgments never commit', async () => {
+  const c = await call([
+    { intent: 'book', date: full.date, time: full.time, party: full.party },
+    { intent: 'smalltalk' }, { intent: 'details', name: full.name },
+    { intent: 'unclear', phone: '2025550142', party: 16 },
+    { intent: 'other', time: '21:00', name: 'Wrong' }
+  ]);
+  assert.match(await c.say('đặt bàn', 'vi'), /tên/);
+  assert.match(await c.say('Hôm nay bạn khỏe không', 'vi'), /trò chuyện.*tên/);
+  assert.match(await c.say('Demo An', 'vi'), /số liên hệ/);
+  assert.match(await c.say('tiếng nhiễu', 'vi'), /chưa nghe rõ.*số điện thoại/);
+  assert.match(await c.say(full.phone, 'vi'), /4 người.*18 giờ.*xác nhận/);
+  assert.match(await c.say('dạ', 'vi'), /chưa nghe rõ.*18 giờ.*xác nhận/);
+  assert.equal(c.bookings.size, 0);
+  assert.match(await c.say('Nói về bóng đá', 'vi'), /chỉ hỗ trợ.*18 giờ.*xác nhận/);
+  assert.equal(c.bookings.size, 0);
+  assert.match(await c.say('xác nhận', 'vi'), /thành công/);
+  assert.equal([...c.bookings.values()][0].party, 4);
+  assert.equal([...c.bookings.values()][0].time, '18:00');
+  c.close();
+});
+
+test('unrelated question while cancellation is pending repeats cancellation, not edit or save', async () => {
+  const c = await call([full, { intent: 'cancel' }, { intent: 'other', party: 16 }]);
+  await c.say('book'); await c.say('confirm');
+  assert.match(await c.say('cancel'), /Shall I cancel/);
+  assert.match(await c.say('tell me a joke'), /only help.*Shall I cancel/);
+  assert.equal(c.bookings.size, 1);
+  assert.match(await c.say('yes'), /cancelled/);
+  assert.equal(c.bookings.size, 0);
+  c.close();
+});
+
+test('restaurant information is grounded and does not promise actual staff, address or allergy safety', async () => {
+  const c = await call([
+    { intent: 'restaurant_info', topic: 'vegetarian' },
+    { intent: 'restaurant_info', topic: 'allergies' },
+    { intent: 'restaurant_info', topic: 'location' },
+    { intent: 'restaurant_info', topic: 'seating' },
+    { intent: 'restaurant_info', topic: 'handoff' },
+  ]);
+  assert.match(await c.say('vegetarian?'), /vegetarian pho/);
+  assert.match(await c.say('peanut allergy'), /cannot verify/);
+  assert.match(await c.say('where are you'), /no real address/);
+  assert.match(await c.say('high chair'), /cannot confirm/);
+  assert.match(await c.say('staff please'), /not connected to a real staff/);
+  assert.equal(c.bookings.size, 0);
+  c.close();
+});
+
+test('repeated irrelevant or abusive requests are bounded, and valid requests reset the counter', async () => {
+  const c = await call([
+    { intent: 'other' }, { intent: 'abuse' }, { intent: 'hours' },
+    { intent: 'other' }, { intent: 'abuse' }, { intent: 'other' }
+  ]);
+  assert.match(await c.say('unrelated'), /only help/);
+  assert.match(await c.say('rude words'), /respectful.*end the call shortly/);
+  assert.match(await c.say('hours'), /11 AM to 10 PM/);
+  assert.match(await c.say('unrelated again'), /only help/);
+  assert.match(await c.say('rude again'), /respectful/);
+  await c.say('unrelated a third time');
+  assert.match(c.output.at(-1).token, /Thanks for calling/);
+  assert.equal(c.bookings.size, 0);
+  c.close();
+});
+
+test('availability check during pending approval is read only then explicitly repeats original booking', async () => {
+  const c = await call([full, { intent: 'availability', date: full.date, time: '20:00' }]);
+  assert.match(await c.say('book for four at six'), /18:00.*confirm/);
+  const reply = await c.say('is eight available');
+  assert.match(reply, /16 seats available.*18:00.*confirm/);
+  assert.equal(c.bookings.size, 0);
+  await c.say('confirm');
+  assert.equal([...c.bookings.values()][0].time, '18:00');
+  c.close();
+});
+
+test('checking another time over multiple turns does not mutate a booking or approve a pending edit', async () => {
+  const c = await call([
+    full, { intent: 'availability' }, { intent: 'details', date: full.date },
+    { intent: 'details', time: '20:00' }
+  ]);
+  await c.say('book');
+  assert.match(await c.say('any other availability?'), /What day/);
+  assert.match(await c.say('today'), /What time/);
+  assert.match(await c.say('eight'), /16 seats available.*18:00.*confirm/);
+  assert.equal(c.bookings.size, 0);
+  assert.match(await c.say('confirm'), /confirmed/);
+  assert.equal([...c.bookings.values()][0].time, '18:00');
+  c.close();
+});
+
+test('cancelling remains pending across an interrupted readback but weak consent never deletes', async () => {
+  const c = await call([full, { intent: 'cancel' }]);
+  await c.say('book'); await c.say('confirm');
+  assert.match(await c.say('cancel'), /Shall I cancel/);
+  assert.match(await c.say('okay'), /repeat it.*Shall I cancel/);
+  assert.equal(c.bookings.size, 1);
+  assert.match(await c.say('confirm'), /cancelled/);
+  assert.equal(c.bookings.size, 0);
+  c.close();
+});

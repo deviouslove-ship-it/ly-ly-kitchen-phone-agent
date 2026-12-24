@@ -43,7 +43,7 @@ curl -i https://ly-ly-kitchen-phone-agent.vercel.app/api/healthz
 npm run check:vercel -- https://ly-ly-kitchen-phone-agent.vercel.app
 ```
 
-With valid configuration the health endpoint returns HTTP 200 and `{"ok":true,"service":"ly-ly-kitchen-phone-agent"}`. HTTP 503 with `configuration_incomplete` means the deployed configuration is missing or invalid. Check Production variables and redeploy. The health check also queries the booking schema without reading customer rows. A 503 with `database_unavailable` means you should verify the Neon connection and run the schema setup. The smoke test also expects unsigned voice POST and relay WebSocket requests to return 403. These checks do not place a call or verify credentials with the providers.
+With valid configuration the health endpoint returns HTTP 200 and `{"ok":true,"service":"ly-ly-kitchen-phone-agent"}`. HTTP 503 with `configuration_incomplete` means the deployed configuration is missing or invalid. Check Production variables and redeploy. The health response header `X-LyLy-Release: kitchen-dialogue-20261224` identifies this dialogue release without exposing any configuration secrets. The health check also queries the booking schema without reading customer rows. A 503 with `database_unavailable` means you should verify the Neon connection and run the schema setup. The smoke test also expects unsigned voice POST and relay WebSocket requests to return 403. These checks do not place a call or verify credentials with the providers.
 
 ## 3. Verify the dedicated Track 1 number
 
@@ -56,5 +56,5 @@ With valid configuration the health endpoint returns HTTP 200 and `{"ok":true,"s
 
 - Start in English with “Book a table for four tonight.” If the last seating has passed, use tomorrow. Give a fictional name and contact number. Interrupt with “Đổi sang bảy giờ” (“Change to seven”). Check the corrected readback before saying “Xác nhận” (“Confirm”). Listen for six digits.
 - Redial and start in Vietnamese with “Đặt bàn bốn người tối nay” (“Book a table for four tonight”). Ask “Change to seven” during a readback. Confirm, ask to move to eight, confirm again, then cancel and approve the cancellation. Check that changing languages keeps the other fields.
-- Try yesterday, 10 PM and a party of 17. Expect a correction question and no booking. Ask “How much is beef pho?” and expect 12 euros.
+- Try an unrelated question during confirmation, a weak “dạ” and then an explicit confirmation. Check a saved reservation by code and contact number after redialing, without editing it. Try yesterday, 10 PM and a party of 17. Expect a correction question and no booking. Ask “How much is beef pho?” and expect 12 euros.
 - Use the [full call script](README.md#try-the-hotline) to record an actual phone demo. Publish a public YouTube video under three minutes with English subtitles for Vietnamese speech. Provide the dedicated number, public repository, project description and English testing instructions on [Devpost](https://twilio.devpost.com/rules). Keep the service and number available through judging.

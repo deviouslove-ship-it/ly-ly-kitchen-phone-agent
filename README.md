@@ -22,6 +22,10 @@ Call the Track 1 number from an outside phone. Pick a future time in Vietnam. Fo
 
 Try interrupting the name question with “Đổi sang 7h” (“Move it to seven”) or the phone question with “Make that six guests tomorrow at eight.” Listen for the revised details and the next missing field. If you ask to change the time without giving a new one, Ly Ly asks for it and then resumes the booking.
 
+Try asking about a specific dish and then simply saying yes to the invitation to book. Ask to check availability without giving a date or time: Ly Ly asks for both, checks actual occupancy and, if the requested slot is full, offers up to three nearby verified alternatives (subject to a final capacity check). A later-call readback requires the same code and contact number, but does not edit the reservation.
+
+If a caller asks an unrelated question, Ly Ly briefly sets a boundary and returns to the missing detail or repeats the pending readback. Unclear speech and weak confirmations such as “dạ”, “vâng” or “okay” do not commit an action. Three consecutive off-topic or inappropriate requests end the call after a polite warning; a relevant request resets that counter. The demo can describe its vegetarian dishes, but it cannot verify allergies, a real address, high chairs, special arrangements or a real employee transfer. It says so rather than inventing information.
+
 After a successful booking or edit, Ly Ly reads the code and offers further help. Try declining, asking another question or thanking Ly Ly while requesting a change. Gemini interprets the reply in context. If you stay silent for 10 seconds after playback, Ly Ly checks in once. After another 10 seconds of silence following the reminder, Ly Ly says goodbye and disconnects. If playback events are unavailable, backup timers allow additional time for speech.
 
 Start in either column and switch at any step. Listen for the party size, date, time, name and phone number before confirming. The six-digit code stays the same after an edit. On a later call, provide the code and the matching contact number to look up, change or cancel a confirmed reservation, including after a new deployment.
@@ -80,7 +84,7 @@ npm start
 
 The standalone listener defaults to port 3000. Check `GET /healthz`. Only a dedicated test number should send `POST /twilio/voice` to this host. The standalone relay uses `/twilio/relay`. The Vercel deployment uses [different paths under /api](DEPLOY-VERCEL.md).
 
-The defaults are three minutes per call, 18 caller turns, three concurrent calls per instance and nine seconds per model request. Local tests simulate providers and exercise signed HTTP and WebSocket traffic. They cannot verify live audio, model interpretation or carrier reachability.
+The defaults are three minutes per call, 18 caller turns, three concurrent calls per instance and nine seconds per model request. Local tests simulate providers and exercise signed HTTP and WebSocket traffic, including language switching, off-topic turns, ambiguous consent, alternative slots and read-only lookup. They cannot verify live audio, model interpretation or carrier reachability.
 
 ## License
 
