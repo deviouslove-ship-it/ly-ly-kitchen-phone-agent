@@ -20,7 +20,7 @@ Set the following variables for Production. Enter credentials through Vercel's s
 | `GEMINI_API_KEY` | Secret for a Gemini project with streaming model access. |
 | `GEMINI_MODEL` | Optional. Defaults to `gemini-3.5-flash-lite`. The model must support structured JSON streaming. |
 | `TTS_VOICE` | Optional Vietnamese voice, default `vi-VN-Wavenet-A`. English uses `en-US-Wavenet-F`. |
-| `SPEECH_TIMEOUT_MS` | Optional. Defaults to 1000. Accepts 600–5000 or `auto`. |
+| `SPEECH_TIMEOUT_MS` | Optional. Defaults to 850. Accepts 600–5000 or `auto`. |
 | `MAX_CALL_SECONDS` | Optional. Defaults to 180. Vercel allows 30–210 with a 240-second relay timeout. |
 | `MAX_TURNS`, `MAX_CONCURRENT_CALLS` | Optional. Defaults to 18 turns per call and three sockets per instance. |
 
@@ -43,7 +43,7 @@ curl -i https://ly-ly-kitchen-phone-agent.vercel.app/api/healthz
 npm run check:vercel -- https://ly-ly-kitchen-phone-agent.vercel.app
 ```
 
-With valid configuration the health endpoint returns HTTP 200 and `{"ok":true,"service":"ly-ly-kitchen-phone-agent"}`. HTTP 503 with `configuration_incomplete` means the deployed configuration is missing or invalid. Check Production variables and redeploy. The health response header `X-LyLy-Release: kitchen-dialogue-20261224` identifies this dialogue release without exposing any configuration secrets. The health check also queries the booking schema without reading customer rows. A 503 with `database_unavailable` means you should verify the Neon connection and run the schema setup. The smoke test also expects unsigned voice POST and relay WebSocket requests to return 403. These checks do not place a call or verify credentials with the providers.
+With valid configuration the health endpoint returns HTTP 200 and `{"ok":true,"service":"ly-ly-kitchen-phone-agent"}`. HTTP 503 with `configuration_incomplete` means the deployed configuration is missing or invalid. Check Production variables and redeploy. The health response header `X-LyLy-Release: kitchen-fast-polite-20261224` identifies this dialogue release without exposing any configuration secrets. The header `X-LyLy-Speech-Timeout-Ms` reports the effective non-secret endpointing setting (an explicit environment value overrides the default). The health check also queries the booking schema without reading customer rows. A 503 with `database_unavailable` means you should verify the Neon connection and run the schema setup. The smoke test also expects unsigned voice POST and relay WebSocket requests to return 403. These checks do not place a call or verify credentials with the providers. Production logs emit timing-only `first_text`, `reply_ready`, `first_playback` events (milliseconds, turn index and acknowledgment flag only). The playback measure is available when Twilio sends speaker events; test on a real call and distinguish first acknowledgment from the substantive reply.
 
 ## 3. Verify the dedicated Track 1 number
 

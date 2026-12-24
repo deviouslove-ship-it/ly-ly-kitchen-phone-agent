@@ -9,9 +9,9 @@ import { createSession } from './session.js';
 
 const WEBHOOK = '/twilio/voice';
 const RELAY = '/twilio/relay';
-const GREETING = 'Xin chào, đây là Quán Ly Ly. Bạn muốn xem thực đơn hay đặt bàn thử?';
+const GREETING = 'Dạ, em là Ly Ly, lễ tân Quán Ly Ly. Mình muốn xem thực đơn hay đặt bàn thử ạ?';
 const DEFAULT_TTS_VOICE = 'vi-VN-Wavenet-A';
-const DEFAULT_SPEECH_TIMEOUT = '1000';
+const DEFAULT_SPEECH_TIMEOUT = '850';
 const SPEECH_HINTS = [
   'Quán Ly Ly', 'đặt bàn', 'bốn người', 'tối nay', 'đổi sang bảy giờ', 'hủy bàn', 'xác nhận',
   'giờ mở cửa', 'thực đơn', 'phở bò', 'bún chả', 'tạm biệt', 'Ly Ly Vietnamese Kitchen',
@@ -171,7 +171,9 @@ export function createLyLyServer(config, extract = createGemini(config)) {
     const pingMs = config.pingMs ?? 20_000;
     let alive = true;
     ws.on('pong', () => { alive = true; });
-    const session = createSession({ respond: createReceptionist({ extract, bookings }), maxTurns: config.maxTurns, send(message) {
+    const session = createSession({ respond: createReceptionist({ extract, bookings }), maxTurns: config.maxTurns, onTiming(event, ms) {
+      console.info('[ly-ly-timing]', event, JSON.stringify(ms));
+    }, send(message) {
       if (ws.readyState === WebSocket.OPEN) {
         try { ws.send(JSON.stringify(message)); } catch { ws.terminate(); }
       }

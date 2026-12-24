@@ -1,13 +1,15 @@
 const ENGLISH_GREETING = 'Welcome to Ly Ly Vietnamese Kitchen! Ask about our menu or book a demo table in English or Vietnamese.';
 const MESSAGES = {
   'vi-VN': {
-    fallback: 'Em chưa nghe rõ. Bạn thử nói lại giúp em nhé.',
+    fallback: 'Dạ, em chưa nghe rõ. Mình thử nói lại giúp em được không ạ?',
+    wait: 'Dạ, em kiểm tra một chút ạ. ',
     pause: ' Em xin dừng đoạn này ở đây nhé.',
-    reminder: 'Bạn còn ở đó không ạ? Em có thể giúp gì thêm không?',
-    goodbye: 'Cảm ơn bạn đã gọi Quán Ly Ly. Hẹn gặp lại bạn!',
+    reminder: 'Dạ, mình còn ở đó không ạ? Em có thể hỗ trợ gì thêm không?',
+    goodbye: 'Dạ, em cảm ơn mình đã gọi Quán Ly Ly. Hẹn gặp lại ạ!',
   },
   'en-US': {
     fallback: 'Sorry, I missed that. Could you say it again?',
+    wait: 'Let me check that for you. ',
     pause: ' Could you repeat that?',
     reminder: 'Are you still there? Can I help with anything else?',
     goodbye: 'Thanks for calling Ly Ly. Have a lovely day!',
@@ -44,16 +46,19 @@ function clipOnBoundary(text, remaining) {
   return lastSpace > remaining * 0.6 ? cut.slice(0, lastSpace) : cut;
 }
 
-export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onError }) {
+export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, slowAcknowledgmentMs = 1300, onError, onTiming, clock = () => performance.now() }) {
   let ready = false, closed = false, ending = false, turns = 0, active = null;
-  let language = 'vi-VN';
+  let language = 'vi-VN', slowTimer, timing, clientEndAt;
+  const reportTiming = (event, value) => { try { onTiming?.(event, value); } catch { /* metrics must never interrupt the caller */ } };
   const logError = onError ?? ((code, detail) => {
     console.error(`[ly-ly-kitchen-phone-agent] ${code}${detail ? ': ' + detail : ''}`);
   });
   const emit = (token, last) => send({ type: 'text', token, last, interruptible: true });
   function interrupt() {
+    clearTimeout(slowTimer); slowTimer = undefined;
     active?.abort();
     active = null;
+    timing = undefined;
   }
   let timer, phase, callerSpeaking = false;
   function clearWait() {
@@ -111,8 +116,16 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
       if (!speaking && !stopped) return;
       if (message.name === 'clientSpeaking' && phase !== 'goodbye') {
         callerSpeaking = speaking;
+        if (speaking) clientEndAt = undefined;
+        else clientEndAt = clock();
         if (speaking) clearTimeout(timer);
         else if (phase) schedule(10000);
+      }
+      if (message.name === 'agentSpeaking' && speaking && timing?.firstTextAt != null && !timing.firstPlayback) {
+        timing.firstPlayback = true;
+        const now = clock();
+        reportTiming('first_playback', { turn: timing.turn, promptToPlaybackMs: Math.round(now - timing.started),
+          ...(timing.clientEnd != null ? { endOfSpeechToPlaybackMs: Math.round(now - timing.clientEnd) } : {}) });
       }
       if (message.name === 'agentSpeaking' && phase) {
         if (speaking) waitForSpeech(phase);
@@ -148,17 +161,42 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
       send({ type: 'language', ttsLanguage: language });
     };
     turns++;
+    const started = clock();
+    const end = clientEndAt;
+    clientEndAt = undefined;
+    const record = { turn: turns, started, ...(end != null && started >= end && started - end <= 10000 ? {clientEnd: end} : {}) };
+    timing = record;
     const owner = new AbortController();
     const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(turnMs)]);
     active = owner;
-    let pending = '', sent = '', followUp = false;
+    let pending = '', sent = '', followUp = false, acknowledged = false;
     const current = () => active === owner && !closed;
+    function firstText() {
+      if (record.firstTextAt != null) return;
+      record.firstTextAt = clock();
+      reportTiming('first_text', { turn: record.turn, promptToFirstTextMs: Math.round(record.firstTextAt - record.started), acknowledgment: acknowledged });
+    }
+    // A delayed neutral acknowledgment prevents multi-second dead air without
+    // claiming that a reservation is already saved. It is interruptible.
+    const holdTimer = slowAcknowledgmentMs > 0 ? setTimeout(() => {
+      if (!current() || signal.aborted || pending || sent) return;
+      acknowledged = true;
+      useVoice();
+      firstText();
+      emit(MESSAGES[language].wait, false);
+    }, slowAcknowledgmentMs) : undefined;
+    holdTimer?.unref?.();
+    slowTimer = holdTimer;
+    const stopHold = () => {
+      clearTimeout(holdTimer);
+      if (slowTimer === holdTimer) slowTimer = undefined;
+    };
     try {
       for await (const rawPart of respond(text, signal, next, selectLanguage)) {
         if (!current()) return;
         signal.throwIfAborted();
         if (rawPart?.goodbye) {
-          useVoice();
+          stopHold(); useVoice();
           return goodbye();
         }
         if (rawPart?.followUp) {
@@ -166,12 +204,16 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
           continue;
         }
         if (typeof rawPart !== 'string' || !rawPart) continue;
-        const part = cleanSpokenChunk(rawPart);
+        let part = cleanSpokenChunk(rawPart);
+        if (acknowledged && !sent && !pending && next === 'vi-VN') {
+          part = part.replace(/^Dạ,\s*/iu, '');
+          if (part) part = part[0].toUpperCase() + part.slice(1);
+        }
         if (!part) continue;
         if (!pending && !part.trim()) continue;
-        useVoice();
+        stopHold(); useVoice();
         if (pending) {
-          emit(pending, false);
+          firstText(); emit(pending, false);
           sent += pending;
         }
         const remaining = Math.max(0, 900 - sent.length);
@@ -180,15 +222,21 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, onE
       }
       if (!current()) return;
       if (!(sent + pending).trim()) throw new Error('empty');
+      stopHold();
       if (followUp) waitForSpeech('question');
+      firstText();
+      reportTiming('reply_ready', { turn: record.turn, promptToReplyMs: Math.round(clock() - record.started), acknowledgment: acknowledged });
       emit(pending || ' ', true);
     } catch {
       if (!current()) return;
-      useVoice();
+      stopHold(); useVoice();
       if (wasFollowingUp) waitForSpeech('question');
       logError('turn_fallback', signal.aborted ? 'timeout' : 'request_failed');
+      firstText();
+      reportTiming('reply_fallback', { turn: record.turn, promptToReplyMs: Math.round(clock() - record.started) });
       emit(sent ? MESSAGES[language].pause : MESSAGES[language].fallback, true);
     } finally {
+      stopHold();
       if (current()) active = null;
     }
   }

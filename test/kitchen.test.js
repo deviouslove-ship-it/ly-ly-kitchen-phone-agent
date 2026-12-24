@@ -33,7 +33,7 @@ function fakeBookings(rows) {
 async function call(inputs, bookings = new Map(), clock = now) {
   const output = [], errors = [];
   const extract = typeof inputs === 'function' ? inputs : async () => inputs.shift();
-  const respond = createReceptionist({ extract, bookings: fakeBookings(bookings), now: clock });
+  const respond = createReceptionist({ extract, bookings: fakeBookings(bookings), now: clock, fastLocal: false });
   const s = createSession({ respond, send: m => output.push(m), onError: (...e) => errors.push(e) });
   await s.onMessage({ type: 'setup', callSid: 'CAdemo' });
   output.length = 0;
@@ -550,4 +550,82 @@ test('cancelling remains pending across an interrupted readback but weak consent
   assert.match(await c.say('confirm'), /cancelled/);
   assert.equal(c.bookings.size, 0);
   c.close();
+});
+
+test('production local FAQ shortcuts eliminate model calls and use polite Vietnamese address', async () => {
+  let calls = 0;
+  const respond = createReceptionist({ bookings: fakeBookings(new Map()), now,
+    extract: async () => { calls++; throw new Error('read-only FAQs should be local'); } });
+  const say = async (text, lang = 'vi-VN') => (await Array.fromAsync(respond(text, new AbortController().signal, lang)))
+    .filter(x => typeof x === 'string').join('');
+  assert.match(await say('Anh hỏi quán mở cửa lúc mấy giờ'), /^Dạ, quán em.*11 giờ.*21 giờ ạ/);
+  assert.match(await say('Phở bò bao nhiêu tiền'), /Dạ, phở bò bên em giá 12 euro.*anh muốn đặt bàn/i);
+  assert.match(await say('what time do you close','en-US'), /We open daily.*10 PM/);
+  assert.equal(calls,0);
+});
+
+test('fast exact party answer, contact-only capacity cache and compound safety preserve final authorization', async () => {
+  let calls = 0, reads = 0;
+  const rows = new Map(), book = fakeBookings(rows);
+  const counted = {...book, used(...args) { reads++; return book.used(...args); }};
+  const respond = createReceptionist({ bookings: counted, now, extract: async text => {
+    calls++;
+    if (text.includes('đặt bàn')) return { intent: 'book', date: full.date, time: full.time, spokenLanguage:'vi' };
+    if (text.includes('tên')) return { intent: 'details', name: full.name, spokenLanguage:'vi' };
+    if (text.toLowerCase().includes('đổi')) return { intent: 'change', party: 5, time:'20:00', spokenLanguage:'vi' };
+    throw Error('unexpected '+text);
+  }});
+  const say = async text => (await Array.fromAsync(respond(text,new AbortController().signal,'vi-VN'))).filter(x=>typeof x==='string').join('');
+  assert.match(await say('Anh muốn đặt bàn tối nay'), /em xin hỏi anh có mấy người/i);
+  const beforeParty = calls;
+  assert.match(await say('4 người'), /tên/);
+  assert.equal(calls,beforeParty);
+  const beforeContact = reads;
+  assert.match(await say('tên là Demo An'), /số liên hệ/);
+  assert.equal(reads,beforeContact); // same slot and party; contact-only turn
+  assert.match(await say(full.phone), /em xin nhắc lại.*4 người.*18 giờ.*anh xác nhận/i);
+  assert.equal(reads,beforeContact);
+  assert.equal(rows.size,0);
+  assert.match(await say('Đổi sang 20 giờ và 5 người'), /5 người.*20 giờ.*xác nhận/);
+  assert.ok(reads>beforeContact);
+  assert.equal(rows.size,0);
+  assert.match(await say('xác nhận'), /em đã đặt bàn.*thành công/);
+  assert.equal([...rows.values()][0].party,5);
+  assert.equal([...rows.values()][0].time,'20:00');
+});
+
+test('local menu pattern never consumes a compound or corrective request', async () => {
+  let extracted;
+  const respond = createReceptionist({ bookings: fakeBookings(new Map()), now,
+    extract: async text => { extracted=text; return {intent:'book',party:3,date:full.date,time:'18:00',spokenLanguage:'vi'}; } });
+  const res = await Array.fromAsync(respond('Phở bò bao nhiêu tiền và đặt bàn ba người',new AbortController().signal,'vi-VN'));
+  assert.equal(extracted,'Phở bò bao nhiêu tiền và đặt bàn ba người');
+  assert.match(res.at(-1),/tên/);
+});
+
+test('cached availability cannot overbook if another caller reserves before confirmation', async () => {
+  let calls=0; const rows=new Map();
+  const respond=createReceptionist({bookings:fakeBookings(rows),now,extract:async text=>{
+    calls++;
+    if(text==='reserve')return {intent:'book',party:4,date:full.date,time:full.time,spokenLanguage:'en'};
+    if(text==='Demo An')return {intent:'details',name:full.name,spokenLanguage:'en'};
+    throw Error(text);
+  }});
+  const say=async text=>(await Array.fromAsync(respond(text,new AbortController().signal,'en-US'))).filter(x=>typeof x==='string').join('');
+  assert.match(await say('reserve'),/demo name/);
+  rows.set('other',{...full,party:16,code:'other',revision:'r'});
+  assert.match(await say('Demo An'),/contact number/);
+  assert.match(await say(full.phone),/confirm/);
+  assert.match(await say('yes'),/0 seats left/);
+  assert.equal(rows.size,1);
+  assert.equal(calls,2);
+});
+
+test('polite address adjustment does not alter a caller name inside readback', async () => {
+  const rows=new Map();
+  const respond=createReceptionist({bookings:fakeBookings(rows),now,extract:async ()=>({...full,name:'Bạn An',spokenLanguage:'vi'})});
+  const answer=(await Array.fromAsync(respond('Anh muốn đặt bàn',new AbortController().signal,'vi-VN'))).filter(x=>typeof x==='string').join('');
+  assert.match(answer,/tên Bạn An/);
+  assert.match(answer,/Anh xác nhận/);
+  assert.equal(rows.size,0);
 });

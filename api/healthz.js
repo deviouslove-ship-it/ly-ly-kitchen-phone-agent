@@ -3,7 +3,11 @@ import { vercelHealth } from '../src/vercel.js';
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('X-LyLy-Release', 'kitchen-dialogue-20261224');
+  res.setHeader('X-LyLy-Release', 'kitchen-fast-polite-20261224');
+  const timeout = process.env.SPEECH_TIMEOUT_MS?.trim() || '850';
+  if (timeout.toLowerCase() === 'auto' || /^(?:[6-9]\d\d|[1-4]\d{3}|5000)$/.test(timeout)) {
+    res.setHeader('X-LyLy-Speech-Timeout-Ms', timeout);
+  }
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET');
     return res.status(405).json({ ok: false });

@@ -46,6 +46,56 @@ function numericAnswer(phrase, expected) {
   }
 }
 
+// Conservative local fast paths cover only complete, unambiguous read-only
+// questions (or the single missing party size); all compound requests stay with Gemini.
+const fold = value => value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
+  .replace(/đ/g, 'd').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+function localQuestion(text, expected) {
+  const v = fold(text).replace(/^(?:da |xin |(?:cho )?(?:anh|chi|em|minh) (?:muon )?hoi )+/, '')
+    .replace(/(?: a| nhe| nha| please)$/, '').trim();
+  if (/^(?:gio mo cua|quan mo cua luc may gio|quan mo cua may gio|quan dong cua luc may gio|hom nay quan mo cua may gio|may gio quan mo cua|quan mo cua tu may gio)$/.test(v))
+    return { intent: 'hours', spokenLanguage: 'vi' };
+  if (/^(?:hours|opening hours|what time do you open|when do you open|what time do you close|when do you close|are you open today)$/.test(v))
+    return { intent: 'hours', spokenLanguage: 'en' };
+  if (/^(?:thuc don|xem thuc don|cho (?:anh|chi|minh|em) xem thuc don|quan co mon gi|nghe them mon)$/.test(v))
+    return { intent: v === 'nghe them mon' ? 'more' : 'menu', spokenLanguage: 'vi' };
+  if (/^(?:menu|show me the menu|what is on the menu|more dishes|more options)$/.test(v))
+    return { intent: /more/.test(v) ? 'more' : 'menu', spokenLanguage: 'en' };
+  for (let i = 0; i < MENU.length; i++) {
+    const vi = fold(MENU[i][0]), en = fold(MENU[i][1]);
+    if ([vi + ' bao nhieu tien', vi + ' gia bao nhieu', 'gia ' + vi, vi + ' bao nhieu'].includes(v))
+      return { intent: 'menu', dish: i + 1, spokenLanguage: 'vi' };
+    if (['how much is ' + en, 'how much is the ' + en, en + ' price', 'price of ' + en].includes(v))
+      return { intent: 'menu', dish: i + 1, spokenLanguage: 'en' };
+  }
+  if (expected === 'party') {
+    const number = v.match(/^(?:for )?(\d{1,2})(?: nguoi| guests| people)?$/);
+    if (number && +number[1] >= 1 && +number[1] <= 16)
+      return { intent: 'details', party: +number[1], spokenLanguage: /nguoi/.test(v) ? 'vi' : /for |guests|people/.test(v) ? 'en' : 'neutral' };
+    const vi = ['mot','hai','ba','bon','nam','sau','bay','tam','chin','muoi'];
+    const en = ['one','two','three','four','five','six','seven','eight','nine','ten'];
+    const cleaned = v.replace(/^(?:for )/, '').replace(/ (?:nguoi|guests|people)$/, '');
+    const a = vi.indexOf(cleaned), b = en.indexOf(cleaned);
+    if (a >= 0) return { intent: 'details', party: a + 1, spokenLanguage: 'vi' };
+    if (b >= 0) return { intent: 'details', party: b + 1, spokenLanguage: 'en' };
+  }
+}
+function callerAddress(text, previous) {
+  const v = fold(text);
+  const m = v.match(/^(?:da )?(?:cho )?(anh|chi) (?:muon|can|dat|hoi|xin|co|la|di|doi|huy|kiem tra|cho|xem|nghe)\b/);
+  return m ? (m[1] === 'chi' ? 'chị' : 'anh') : previous;
+}
+function politeVietnamese(text, address) {
+  // Change direct-address sentence prefixes, not names or other quoted fields
+  // inside a reservation readback.
+  let reply = text.replace(/(^|[.!?]\s+)(Bạn|bạn)(?=\s)/gu, (_, lead, word) =>
+    lead + (word === 'Bạn' ? address[0].toUpperCase() + address.slice(1) : address));
+  if (address !== 'mình') reply = reply.replace(/xin hỏi mình/g, 'xin hỏi ' + address);
+  if (/^Bàn cho /u.test(reply)) return 'Dạ, em xin nhắc lại: ' + reply[0].toLowerCase() + reply.slice(1);
+  if (/^Dạ[, ]/u.test(reply)) return reply;
+  return 'Dạ, ' + reply[0].toLowerCase() + reply.slice(1);
+}
+
 function normalizePhone(value) {
   const digits = String(value).replace(/[\s().-]/g, '').replace(/^\+/, '');
   return /^\d{8,15}$/.test(digits) ? digits : '';
@@ -62,10 +112,10 @@ function readback(b, en) {
       ' lúc ' + parseInt(b.time, 10) + ' giờ, tên ' + b.name + ', số điện thoại ' + phone + '.';
 }
 
-export function createReceptionist({ extract, bookings, now = Date.now }) {
+export function createReceptionist({ extract, bookings, now = Date.now, fastLocal = true }) {
   // Each socket owns its draft. Only confirmed bookings are shared across calls.
   let draft = {}, saved, lookup, pending, expected, menuPage = 0, unfinished = '', writing;
-  let offer, availabilityQuery, offTopic = 0;
+  let offer, availabilityQuery, offTopic = 0, address = 'mình', lastCapacity;
 
   async function answer(text, signal, en, selectLanguage) {
     const say = (vi, english) => en ? english : vi;
@@ -108,7 +158,7 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
       // Preserve an utterance interrupted while the extractor was still streaming.
       unfinished = (unfinished ? unfinished + '\n' + text : text).slice(-2000);
       try {
-        const quick = !followingUp && !continuing && numericAnswer(phrase, expected);
+        const quick = !continuing && ((!followingUp && numericAnswer(phrase, expected)) || (fastLocal && localQuestion(phrase, expected)));
         request = quick || await extract(unfinished, signal, {
           now: local, expected, dishes, hasBooking: Boolean(saved), languageHint: en ? 'en' : 'vi',
           draft: {
@@ -117,7 +167,7 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
           },
         });
         signal.throwIfAborted();
-        if (selectLanguage) en = selectLanguage(quick ? 'neutral' : request.spokenLanguage) === 'en-US';
+        if (selectLanguage) en = selectLanguage(quick ? (quick.spokenLanguage ?? 'neutral') : request.spokenLanguage) === 'en-US';
         unfinished = '';
       } catch (error) {
         if (!signal.aborted) unfinished = '';
@@ -142,10 +192,10 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
         return reply + ' ' + readback(draft, en) + say(' Bạn xác nhận thông tin này chứ?', ' Shall I confirm these details?');
       }
       const questions = {
-        party: say('Mình có mấy người ạ?', 'How many guests?'),
-        date: say('Bạn muốn đến ngày nào?', 'What day would you like?'),
-        time: say('Bạn muốn đến lúc mấy giờ?', 'What time would you like?'),
-        name: say('Bạn cho em xin tên giả lập nhé.', 'What demo name should I use?'),
+        party: say('Em xin hỏi mình có mấy người ạ?', 'How many guests?'),
+        date: say('Em xin hỏi mình muốn đến ngày nào ạ?', 'What day would you like?'),
+        time: say('Em xin hỏi mình muốn đến lúc mấy giờ ạ?', 'What time would you like?'),
+        name: say('Bạn cho em xin tên giả lập nhé ạ.', 'What demo name should I use?'),
         phone: say('Bạn đọc số điện thoại giả lập nhé.', 'What fictional contact number should I use?'),
         code: say('Bạn đọc mã sáu chữ số nhé.', 'What is your six digit code?'),
       };
@@ -208,12 +258,12 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
       expected = q.resumeExpected;
       if (resumeAction && !action && fields.every(k => draft[k])) {
         pending = resumeAction;
-        return say('Khung giờ đó còn ' + free + ' chỗ. ', 'We have ' + free + ' seats available. ') +
+        return say('Em vừa kiểm tra, khung giờ đó còn ' + free + ' chỗ. ', 'We have ' + free + ' seats available. ') +
           readback(resumeAction === 'cancel' ? saved : draft, en) +
           (resumeAction === 'cancel' ? say(' Bạn xác nhận hủy bàn này chứ?', ' Shall I cancel this reservation?')
             : say(' Bạn xác nhận thông tin này chứ?', ' Shall I confirm these details?'));
       }
-      const message = say('Khung giờ đó còn ' + free + ' chỗ.', 'We have ' + free + ' seats available then.');
+      const message = say('Em vừa kiểm tra, khung giờ đó còn ' + free + ' chỗ.', 'We have ' + free + ' seats available then.');
       return offer ? message + say(' Bạn muốn đặt bàn không?', ' Would you like to book?') : resume(message);
     }
     if (intent === 'book' || intent === 'change' || intent === 'cancel') availabilityQuery = undefined;
@@ -238,7 +288,7 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
       expected = undefined;
     }
     if (intent === 'hours') {
-      return resume(say('Quán mở cửa mỗi ngày từ 11 giờ đến 22 giờ, theo giờ Việt Nam. Lượt đặt cuối lúc 21 giờ.',
+      return resume(say('Quán em mở cửa mỗi ngày từ 11 giờ đến 22 giờ, theo giờ Việt Nam. Lượt đặt cuối lúc 21 giờ ạ.',
         'We open daily from 11 AM to 10 PM, Vietnam time. Our last seating is at 9 PM.'));
     }
     if (intent === 'menu' || intent === 'more') {
@@ -248,11 +298,13 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
           return say('Món đó chưa có trong thực đơn. Bạn muốn nghe món khác không?', 'That dish is unavailable. Would you like another suggestion?');
         }
         if (!saved && !Object.keys(draft).length && !lookup && !action) offer = {};
-        return resume(item(request.dish - 1) + (offer ? say('. Bạn muốn đặt bàn không?', '. Would you like a table?') : '.'));
+        const dish = MENU[request.dish - 1];
+        const priced = en ? item(request.dish - 1) : dish[0] + ' bên em giá ' + dish[2] + ' euro ạ';
+        return resume(priced + (offer ? say('. Bạn muốn đặt bàn không ạ?', '. Would you like a table?') : '.'));
       }
       menuPage = intent === 'more' ? (menuPage + 1) % 3 : 0;
       const start = menuPage * 3;
-      return resume([start, start + 1, start + 2].map(item).join(', ') +
+      return resume(say('Em xin giới thiệu: ', '') + [start, start + 1, start + 2].map(item).join(', ') +
         say('. Bạn muốn nghe thêm hay đặt bàn?', '. Would you like more options or a table?'));
     }
     if (intent === 'other' || (!saved && !lookup && !Object.keys(draft).length && intent === 'details' && (yes || no))) {
@@ -348,7 +400,18 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
     };
     if (draft.date && draft.time && draft.date + 'T' + draft.time <= kitchenTime(now)) return expired();
     if (!confirming && draft.date && draft.time) {
-      const free = Math.max(0, capacity(draft.time) - await bookings.used(draft, saved?.code));
+      const key = [draft.date, draft.time, draft.party, saved?.code ?? ''].join('|');
+      const supplyingContact = (expected === 'name' || expected === 'phone')
+        && ['name', 'phone'].some(k => request[k] != null)
+        && !['party', 'date', 'time'].some(k => request[k] != null);
+      let free;
+      if (fastLocal && supplyingContact && lastCapacity?.key === key && now() - lastCapacity.at >= 0 && now() - lastCapacity.at < 12000) {
+        free = lastCapacity.free;
+      } else {
+        free = Math.max(0, capacity(draft.time) - await bookings.used(draft, saved?.code));
+        signal.throwIfAborted();
+        lastCapacity = { key, free, at: now() };
+      }
       signal.throwIfAborted();
       if (draft.party > free || free === 0) return full(free);
       if (request.intent === 'availability') {
@@ -374,11 +437,11 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
       }
       const recap = changes.length ? say('Em đã ghi nhận ', 'I have ') + changes.join(', ') + '. ' : '';
       const question = {
-        party: say('Mình có mấy người ạ?', 'How many guests?'),
-        date: say('Bạn muốn đến ngày nào?', 'What day would you like?'),
-        time: say('Bạn muốn đến lúc mấy giờ? Quán nhận bàn theo giờ tròn từ 11 đến 21 giờ.',
+        party: say('Em xin hỏi mình có mấy người ạ?', 'How many guests?'),
+        date: say('Em xin hỏi mình muốn đến ngày nào ạ?', 'What day would you like?'),
+        time: say('Em xin hỏi mình muốn đến lúc mấy giờ ạ? Quán nhận bàn theo giờ tròn từ 11 đến 21 giờ.',
           'What time would you like? We seat on the hour from 11 AM to 9 PM.'),
-        name: say('Bạn cho em xin tên giả lập nhé.', 'What demo name should I use?'),
+        name: say('Bạn cho em xin tên giả lập nhé ạ.', 'What demo name should I use?'),
         phone: say('Em cần số liên hệ. Bạn đọc số giả lập từ 8 đến 15 chữ số nhé.',
           'I need a contact number. Please give a fictional number with 8 to 15 digits.'),
       }[expected];
@@ -424,7 +487,7 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
       } catch (err) {
         signal.throwIfAborted();
       }
-      const base = say('Khung giờ đó còn ' + free + ' chỗ.', 'We have ' + free + ' seats left at that time.');
+      const base = say('Em vừa kiểm tra, khung giờ đó còn ' + free + ' chỗ.', 'We have ' + free + ' seats left at that time.');
       return options.length
         ? base + say(' Em vừa kiểm tra còn chỗ lúc ' + options.map(t => parseInt(t, 10) + ' giờ').join(', ') + '. Bạn chọn giờ nào?',
             ' I checked availability at ' + options.join(', ') + '. Which would you prefer?')
@@ -446,12 +509,21 @@ export function createReceptionist({ extract, bookings, now = Date.now }) {
     signal.throwIfAborted();
     const normalized = text.toLowerCase().normalize('NFC').replace(/[.,!?]/g, '').replace(/\s+/g, ' ').trim();
     const committing = pending && YES.test(normalized) && !WEAK_CONFIRM.test(normalized);
-    const reply = answer(text, signal, language === 'en-US', selectLanguage);
+    address = callerAddress(text, address);
+    let spokenLanguage = language;
+    const choose = detected => {
+      const chosen = selectLanguage?.(detected);
+      if (chosen === 'vi-VN' || chosen === 'en-US') spokenLanguage = chosen;
+      else if (detected === 'vi') spokenLanguage = 'vi-VN';
+      else if (detected === 'en') spokenLanguage = 'en-US';
+      return spokenLanguage;
+    };
+    const reply = answer(text, signal, language === 'en-US', choose);
     if (committing) writing = reply;
     try {
       const result = await reply;
       if (typeof result === 'string' && expected === 'more help') yield { followUp: true };
-      yield result;
+      yield typeof result === 'string' && spokenLanguage !== 'en-US' && result ? politeVietnamese(result, address) : result;
     } finally {
       if (writing === reply) writing = undefined;
     }

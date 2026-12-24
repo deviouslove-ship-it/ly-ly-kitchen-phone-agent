@@ -148,7 +148,7 @@ test((vercel ? 'Vercel' : 'local') + ' HTTP to WebSocket: verifies both signatur
   assert.match(relayTag, /voice="vi-VN-Wavenet-A"/);
   assert.match(relayTag, /hints="[^"]*đặt bàn[^"]*thực đơn[^"]*book a table[^"]*menu/);
   assert.doesNotMatch(relayTag, /\slanguage=/);
-  assert.match(twiml, /welcomeGreeting="Xin chào[^"]*Quán Ly Ly[^"]*đặt bàn/);
+  assert.match(twiml, /welcomeGreeting="Dạ, em là Ly Ly[^"]*Quán Ly Ly[^"]*đặt bàn/);
   assert.match(twiml, /welcomeGreetingInterruptible="speech"/);
   assert.match(twiml, /interruptible="speech"/);
   const languages = twiml.match(/<Language\s[^>]+>/g);
@@ -164,7 +164,7 @@ test((vercel ? 'Vercel' : 'local') + ' HTTP to WebSocket: verifies both signatur
   assert.match(twiml, /echoPromptFiltering="true"/);
   assert.match(twiml, /partialPrompts="false"/);
   assert.match(twiml, /applicationReconnect="true"/);
-  assert.match(twiml, /speechTimeout="1000"/);
+  assert.match(twiml, /speechTimeout="850"/);
   assert.ok(!twiml.includes('reportInputDuringAgentSpeech="speech"'));
   assert.ok(twiml.includes('wss://lyly.example.com' + relay));
   const wrongPath = twilio.getExpectedTwilioSignature(authToken, origin + '/wrong', params);
@@ -198,7 +198,7 @@ test((vercel ? 'Vercel' : 'local') + ' HTTP to WebSocket: verifies both signatur
   const result = once(ws, 'message');
   ws.send(JSON.stringify({ ...prompt('Quán mở cửa lúc nào?'), lang: 'vi' }));
   assert.deepEqual(JSON.parse((await result)[0]), {
-    type: 'text', token: 'Quán mở cửa mỗi ngày từ 11 giờ đến 22 giờ, theo giờ Việt Nam. Lượt đặt cuối lúc 21 giờ.', last: true, interruptible: true,
+    type: 'text', token: 'Dạ, quán em mở cửa mỗi ngày từ 11 giờ đến 22 giờ, theo giờ Việt Nam. Lượt đặt cuối lúc 21 giờ ạ.', last: true, interruptible: true,
   });
   ws.close();
   await once(ws, 'close');
@@ -262,7 +262,7 @@ test('trims pasted env credentials and treats blank optional vars as defaults', 
   assert.equal(cfg.callMs, 180_000);
   assert.equal(cfg.maxCalls, 3);
   assert.equal(cfg.maxTurns, 18);
-  assert.equal(cfg.speechTimeout, '1000');
+  assert.equal(cfg.speechTimeout, '850');
   assert.equal(vercelSettings({ ...fakeVercelEnv, SPEECH_TIMEOUT_MS: 'auto' }).speechTimeout, 'auto');
   assert.equal(vercelSettings({ ...fakeVercelEnv, SPEECH_TIMEOUT_MS: '1200' }).speechTimeout, '1200');
   assert.throws(() => vercelSettings({ ...fakeVercelEnv, SPEECH_TIMEOUT_MS: '200' }));
@@ -353,4 +353,48 @@ test('terminates unresponsive zombie WebSockets on missed pong and aborts stalle
   await assert.rejects(async () => {
     for await (const _ of decodeGeminiSse(stalled, abort.signal)) { /* noop */ }
   });
+});
+
+test('slow-turn acknowledgment starts once, then real reply; fast turns never add filler', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const out=[], metrics=[]; let release; let fakeClock=0;
+  const gate=new Promise(r=>{release=r});
+  const s=createSession({ send:m=>out.push(m), onTiming:(event,val)=>metrics.push([event,val]),
+    clock:()=>fakeClock, slowAcknowledgmentMs:1300,
+    async *respond(text) { if(text==='slow') await gate; yield 'Dạ, em đã kiểm tra ạ.'; } });
+  await s.onMessage(setup);out.length=0;
+  await s.onMessage(prompt('fast'));
+  assert.equal(out.filter(x=>x.type==='text').length,1);
+  out.length=0;
+  await s.onMessage({type:'info',name:'clientSpeaking',value:false});
+  fakeClock=850;
+  const slow=s.onMessage(prompt('slow'));
+  await Promise.resolve();
+  fakeClock+=1299;t.mock.timers.tick(1299);
+  assert.equal(out.filter(x=>x.type==='text').length,0);
+  fakeClock+=1;t.mock.timers.tick(1);
+  assert.equal(out.at(-1).last,false);
+  assert.match(out.at(-1).token,/em kiểm tra/);
+  await s.onMessage({type:'info',name:'agentSpeaking',value:true});
+  fakeClock+=300;release();await slow;
+  assert.equal(out.filter(x=>x.type==='text').length,2);
+  assert.equal(out.at(-1).last,true);
+  assert.equal(metrics.filter(([e])=>e==='reply_ready').at(-1)[1].promptToReplyMs,1600);
+  assert.equal(metrics.filter(([e])=>e==='first_playback').at(-1)[1].endOfSpeechToPlaybackMs,2150);
+  s.close();
+});
+
+test('interrupting slow acknowledgment cancels stale turn and prevents duplicate or late text',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const out=[];let release;const gate=new Promise(r=>{release=r});
+  const s=createSession({send:m=>out.push(m),slowAcknowledgmentMs:1300,async *respond(text){if(text==='slow')await gate;yield text==='slow'?'old':'new';}});
+  await s.onMessage(setup);out.length=0;
+  const old=s.onMessage(prompt('slow'));await Promise.resolve();t.mock.timers.tick(1300);
+  assert.equal(out.filter(x=>x.type==='text').length,1);
+  await s.onMessage({type:'interrupt'});
+  await s.onMessage(prompt('change'));
+  release();await old;t.mock.timers.tick(2000);
+  assert.equal(out.filter(x=>x.type==='text').length,2);
+  assert.equal(out.at(-1).token,'new');
+  s.close();
 });

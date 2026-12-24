@@ -84,6 +84,8 @@ npm start
 
 The standalone listener defaults to port 3000. Check `GET /healthz`. Only a dedicated test number should send `POST /twilio/voice` to this host. The standalone relay uses `/twilio/relay`. The Vercel deployment uses [different paths under /api](DEPLOY-VERCEL.md).
 
+Vietnamese replies use the receptionist's first-person “em” and a polite “dạ”; the address stays neutral unless the caller clearly identifies as anh or chị. Common exact menu/price/hours requests and a single party-size answer bypass Gemini. Compound requests still go through structured interpretation. For a slow response, an interruptible neutral acknowledgment is emitted after 1.3 seconds from the final transcript; it never confirms a booking or claims the answer is ready. The default end-of-speech timeout is 850 ms (explicit deployment configuration may override it). A contact-only turn may reuse the just-checked capacity for up to 12 seconds; changing time, date or party forces a fresh check, and every confirmation still rechecks capacity transactionally. Timing-only events distinguish speech, acknowledgment and completed reply; physical call latency depends on STT, network, Gemini, the database and TTS.
+
 The defaults are three minutes per call, 18 caller turns, three concurrent calls per instance and nine seconds per model request. Local tests simulate providers and exercise signed HTTP and WebSocket traffic, including language switching, off-topic turns, ambiguous consent, alternative slots and read-only lookup. They cannot verify live audio, model interpretation or carrier reachability.
 
 ## License
