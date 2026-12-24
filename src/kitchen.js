@@ -132,7 +132,7 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
       saved = undefined;
       draft = {};
       expected = undefined;
-      return say('Em đã hủy bàn. Cảm ơn quý khách đã báo trước!', 'Your reservation is cancelled. Thanks for letting us know!');
+      return say('Em đã hủy bàn cho quý khách rồi ạ. Cảm ơn quý khách đã báo trước!', 'Your reservation is cancelled. Thanks for letting us know!');
     }
 
     let request = { intent: weakConsent ? 'unclear' : 'details' };
@@ -186,14 +186,14 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
         party: say('Em xin hỏi quý khách có mấy người ạ?', 'How many guests?'),
         date: say('Em xin hỏi quý khách muốn đến ngày nào ạ?', 'What day would you like?'),
         time: say('Em xin hỏi quý khách muốn đến lúc mấy giờ ạ?', 'What time would you like?'),
-        name: say('Quý khách cho em xin tên giả lập nhé ạ.', 'What demo name should I use?'),
-        phone: say('Quý khách đọc số điện thoại giả lập nhé.', 'What fictional contact number should I use?'),
-        code: say('Quý khách đọc mã sáu chữ số nhé.', 'What is your six digit code?'),
+        name: say('Quý khách cho em xin tên giả lập để giữ bàn nhé.', 'What demo name should I use?'),
+        phone: say('Quý khách đọc giúp em số điện thoại giả lập nhé.', 'What fictional contact number should I use?'),
+        code: say('Quý khách đọc giúp em mã sáu chữ số nhé.', 'What is your six digit code?'),
       };
       return reply + (questions[expected] ? ' ' + questions[expected] : '');
     };
     if (['other', 'smalltalk', 'unclear', 'abuse'].includes(intent)) {
-      if (intent === 'unclear') return resume(say('Em chưa nghe rõ. Quý khách nói lại giúp em nhé.', 'Sorry, I missed that. Could you repeat it?'));
+      if (intent === 'unclear') return resume(say('Em chưa nghe rõ lắm. Quý khách nói lại giúp em nhé.', 'Sorry, I missed that. Could you repeat it?'));
       offTopic++;
       if (offTopic >= 3) return { goodbye: true };
       const reply = intent === 'smalltalk'
@@ -295,7 +295,7 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
       }
       menuPage = intent === 'more' ? (menuPage + 1) % 3 : 0;
       const start = menuPage * 3;
-      return resume(say('Em xin giới thiệu: ', '') + [start, start + 1, start + 2].map(item).join(', ') +
+      return resume(say('Em gợi ý vài món nhé: ', '') + [start, start + 1, start + 2].map(item).join(', ') +
         say('. Quý khách muốn nghe thêm hay đặt bàn?', '. Would you like more options or a table?'));
     }
     if (intent === 'other' || (!saved && !lookup && !Object.keys(draft).length && intent === 'details' && (yes || no))) {
@@ -324,7 +324,7 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
       if (!lookup.code || !lookup.phone) {
         expected = !lookup.code ? 'code' : 'phone';
         return expected === 'code'
-          ? say('Em cần kiểm tra đặt bàn. Quý khách đọc mã sáu chữ số nhé.', 'Let me look that up. What is the six digit code?')
+          ? say('Em cần kiểm tra đặt bàn. Quý khách đọc giúp em mã sáu chữ số nhé.', 'Let me look that up. What is the six digit code?')
           : say('Em đã nghe mã. Quý khách đọc số điện thoại đã đặt nhé.', 'I have the code. What phone number did you use?');
       }
       const match = await bookings.find(lookup.code, lookup.phone);
@@ -378,7 +378,7 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
         'That date is invalid or in the past. Could you choose another day?');
     }
     if (draft.time && (typeof draft.time !== 'string' || !/^(1[1-9]|2[01]):00$/.test(draft.time))) {
-      return reject('time', 'Quán nhận bàn vào giờ tròn từ 11 đến 21 giờ. Quý khách chọn giờ khác nhé.',
+      return reject('time', 'Quán nhận bàn vào giờ tròn từ 11 đến 21 giờ. Quý khách chọn giúp em giờ khác nhé.',
         'We seat on the hour from 11 AM to 9 PM. Could you pick another time?');
     }
     const expired = () => reject('time', parseInt(draft.time, 10) + ' giờ hôm nay đã qua. Quý khách chọn giờ muộn hơn hoặc ngày khác nhé.',
@@ -432,7 +432,7 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
         date: say('Em xin hỏi quý khách muốn đến ngày nào ạ?', 'What day would you like?'),
         time: say('Em xin hỏi quý khách muốn đến lúc mấy giờ ạ? Quán nhận bàn theo giờ tròn từ 11 đến 21 giờ.',
           'What time would you like? We seat on the hour from 11 AM to 9 PM.'),
-        name: say('Quý khách cho em xin tên giả lập nhé ạ.', 'What demo name should I use?'),
+        name: say('Quý khách cho em xin tên giả lập để giữ bàn nhé.', 'What demo name should I use?'),
         phone: say('Em cần số liên hệ. Quý khách đọc số giả lập từ 8 đến 15 chữ số nhé.',
           'I need a contact number. Please give a fictional number with 8 to 15 digits.'),
       }[expected];
@@ -454,7 +454,7 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
     saved = result.booking;
     const { code } = saved;
     expected = 'more help';
-    return say(editing ? 'Em đã đổi bàn.' : 'Em đã đặt bàn thử thành công.',
+    return say(editing ? 'Em đã đổi bàn cho quý khách rồi ạ.' : 'Vậy là em đã đặt bàn thử thành công rồi ạ!',
       editing ? 'Your booking is updated.' : 'Your demo table is confirmed.') +
       say(' Mã đặt bàn là ', ' Your code is ') + spokenDigits(code) + '.' +
       say(' Quý khách còn cần em hỗ trợ gì nữa không ạ?', 'Is there anything else I can help you with?');
@@ -480,9 +480,9 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
       }
       const base = say('Em vừa kiểm tra, khung giờ đó còn ' + free + ' chỗ.', 'We have ' + free + ' seats left at that time.');
       return options.length
-        ? base + say(' Em vừa kiểm tra còn chỗ lúc ' + options.map(t => parseInt(t, 10) + ' giờ').join(', ') + '. Quý khách chọn giờ nào?',
+        ? base + say(' Em thấy vẫn còn chỗ lúc ' + options.map(t => parseInt(t, 10) + ' giờ').join(', ') + '. Quý khách chọn giờ nào?',
             ' I checked availability at ' + options.join(', ') + '. Which would you prefer?')
-        : base + say(' Quý khách chọn giờ khác nhé.', ' Could you choose another hour?');
+        : base + say(' Quý khách chọn giúp em giờ khác nhé.', ' Could you choose another hour?');
     }
 
     function stale() {

@@ -1,11 +1,11 @@
 const ENGLISH_GREETING = 'Welcome to Ly Ly Vietnamese Kitchen! Ask about our menu or book a demo table in English or Vietnamese.';
 const MESSAGES = {
   'vi-VN': {
-    fallback: 'Dạ, em chưa nghe rõ. Quý khách thử nói lại giúp em được không ạ?',
-    wait: 'Dạ, em kiểm tra một chút ạ. ',
+    fallback: 'Dạ, em nghe chưa rõ lắm. Quý khách thử nói lại giúp em nhé.',
+    wait: 'Dạ, em kiểm tra ngay nhé. ',
     pause: ' Em xin dừng đoạn này ở đây nhé.',
-    reminder: 'Dạ, quý khách còn ở đó không ạ? Em có thể hỗ trợ gì thêm không?',
-    goodbye: 'Dạ, em cảm ơn quý khách đã gọi Quán Ly Ly. Hẹn gặp lại ạ!',
+    reminder: 'Quý khách còn ở đó không ạ? Em vẫn ở đây nếu cần hỗ trợ.',
+    goodbye: 'Em cảm ơn quý khách đã gọi Quán Ly Ly. Chúc quý khách một ngày vui. Hẹn gặp lại ạ!',
   },
   'en-US': {
     fallback: 'Sorry, I missed that. Could you say it again?',

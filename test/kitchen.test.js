@@ -641,3 +641,15 @@ test('all callers receive the same quý khách honorific regardless of self-addr
   }
   assert.equal(new Set(outputs).size,1);
 });
+
+test('friendly Vietnamese confirmation is spoken only after real save and preserves code', async () => {
+  const c = await call([full]);
+  const draft = await c.say('Đặt bàn tối nay', 'vi');
+  assert.match(draft, /Quý khách xác nhận/);
+  assert.equal(c.bookings.size, 0);
+  const reply = await c.say('xác nhận', 'vi');
+  assert.match(reply, /em đã đặt bàn thử thành công rồi ạ/i);
+  assert.match(reply, /Mã đặt bàn là 1 0 0 0 0 0/);
+  assert.equal(c.bookings.size, 1);
+  c.close();
+});

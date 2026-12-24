@@ -9,7 +9,7 @@ import { createSession } from './session.js';
 
 const WEBHOOK = '/twilio/voice';
 const RELAY = '/twilio/relay';
-const GREETING = 'Dạ, em là Ly Ly, lễ tân Quán Ly Ly. Quý khách muốn xem thực đơn hay đặt bàn thử ạ?';
+const GREETING = 'Dạ, em là Ly Ly của Quán Ly Ly. Rất vui được gặp quý khách! Mình xem thực đơn hay đặt bàn thử trước ạ?';
 const DEFAULT_TTS_VOICE = 'vi-VN-Wavenet-A';
 const DEFAULT_SPEECH_TIMEOUT = '850';
 const SPEECH_HINTS = [
