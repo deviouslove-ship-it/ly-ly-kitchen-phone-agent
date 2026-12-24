@@ -12,9 +12,29 @@ const MENU = [
 ];
 const dishes = MENU.map(([vi, en], i) => [i + 1, vi, en]);
 const fields = ['party', 'date', 'time', 'name', 'phone'];
-const YES = /^(?:yes|yes please|yes confirm|yes that['’]s (?:right|correct)|confirm|i confirm|correct|that['’]s correct|ok(?:ay)?|(?:dạ |vâng )?đúng(?: rồi)?|đồng ý|xác nhận|vâng|dạ|ừ|chốt)(?: (?:ạ|nhé|đi|please))?$/iu;
-const WEAK_CONFIRM = /^(?:dạ|vâng|ừ|ok(?:ay)?)(?: (?:ạ|nhé|đi|please))?$/iu;
+// A whole-utterance fast path for ordinary affirmations. Other phrasings are
+// interpreted semantically against the currently pending action, never against
+// an older question. No substring can approve a mixed correction or query.
+const VI_SUBJECT = '(?:(?:anh|chị|em|tôi|mình|quý khách|chúng tôi|chúng mình) )?';
+const VI_ATOM = '(?:đúng(?: rồi| hết| tất cả)?|xác nhận(?: thông tin(?: này)?)?|đồng ý|chốt)';
+const YES = new RegExp(`^(?:yes|yes please|yes confirm|yes i confirm|yes that['’]s (?:right|correct)|confirm|i confirm|correct|that['’]s correct|ok(?:ay)?|vâng|dạ|ừ|(?:(?:dạ|vâng|ừ) )?${VI_SUBJECT}${VI_ATOM}(?: ${VI_SUBJECT}${VI_ATOM}){0,2})(?: (?:ạ|nhé|nha|đi|please))?$`, 'iu');
+const WEAK_CONFIRM = /^(?:dạ|vâng|ừ|ok(?:ay)?)(?: (?:ạ|nhé|nha|đi|please))?$/iu;
 const NO = /^(?:no|no thanks|no thank you|never mind|không|thôi|không ạ|không đồng ý)$/iu;
+const normalizeReply = text => text.toLowerCase().normalize('NFC').replace(/[.,!?;]+/g,' ').replace(/\s+/g,' ').trim();
+// Model approval is only accepted for the active question, without a
+// contradictory condition, correction, question, or different action.
+function semanticConsent(request, action, phrase, continuing, raw) {
+  if (!action || continuing || request?.intent !== 'confirm' || request.confirmationTarget !== action ||
+      (request.relation && request.relation !== 'explicit_confirmation') ||
+      WEAK_CONFIRM.test(phrase) || raw.includes('?') || fields.some(k => request[k] != null) || request.needsValue || request.code) return false;
+  if (/(?:^| )(?:không|chưa|nhưng|nếu|khoan|đợi|chờ|đừng|sửa|đổi|but|if|not|don't|do not|wait|before|instead|change|edit)(?: |$)/iu.test(phrase) ||
+      /(?:^| )(?:có phải|phải không|được không|đúng không|thế nào|bao nhiêu|mấy giờ|tại sao|hay không|is it|can you|could you|what|when|why|how)(?: |$)/iu.test(phrase)) return false;
+  // Phrase-level evidence independently corroborates the model's judgment.
+  if (!/(?:^| )(?:xác nhận|đồng ý|nhất trí|chấp thuận|chính xác|đúng|chuẩn|chốt|được rồi|ổn rồi|cứ (?:làm|tiến hành|đặt|hủy|huỷ)|tiến hành|confirm|agree|approve|correct|right|yes|go ahead|proceed|sounds good)(?: |$)/iu.test(phrase)) return false;
+  if (action === 'save' && /(?:^| )(?:hủy|huỷ|cancel)(?: |$)/iu.test(phrase)) return false;
+  if (action === 'cancel' && /(?:^| )(?:giữ bàn|đặt bàn mới|book another|keep the reservation|confirm the reservation)(?: |$)/iu.test(phrase)) return false;
+  return true;
+}
 const spokenDigits = value => value.split('').join(' ');
 
 // Vietnam observes UTC+7 year-round. ISO minute strings compare in restaurant time.
@@ -112,29 +132,29 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
   async function answer(text, signal, en, selectLanguage) {
     const say = (vi, english) => en ? english : vi;
     const local = kitchenTime(now);
-    const phrase = text.toLowerCase().normalize('NFC').replace(/[.,!?]/g, '').replace(/\s+/g, ' ').trim();
+    const phrase = normalizeReply(text);
     const followingUp = expected === 'more help';
+    if (followingUp && saved && YES.test(phrase) && !WEAK_CONFIRM.test(phrase) &&
+        /(?:xác nhận|confirm|chốt|đồng ý)/iu.test(phrase)) {
+      return say('Em đã lưu đặt bàn rồi ạ. Mã đặt bàn là ', 'Your reservation is already saved. Your code is ') +
+        spokenDigits(saved.code) + '.';
+    }
     const yes = !followingUp && YES.test(phrase);
     const no = !followingUp && NO.test(phrase);
     const continuing = Boolean(unfinished);
-    const weakConsent = pending && WEAK_CONFIRM.test(phrase);
-    const confirming = pending && yes && !weakConsent && !continuing;
+    const weakConsent = pending && (WEAK_CONFIRM.test(phrase) || (YES.test(phrase) && text.includes('?')));
+    let confirming = Boolean(pending && yes && !weakConsent && !continuing);
     const action = pending;
     const priorExpected = expected;
     const currentOffer = offer;
     offer = undefined;
-    pending = undefined;
     if (no && action) {
+      pending = undefined;
       if (action === 'cancel') draft = { ...saved };
+      expected = 'change';
       return say('Em chưa thay đổi gì. Quý khách muốn sửa thông tin nào?', 'Nothing has changed. What would you like to adjust?');
     }
-    if (confirming && action === 'cancel') {
-      if (!await bookings.cancel(saved)) return stale();
-      saved = undefined;
-      draft = {};
-      expected = undefined;
-      return say('Em đã hủy bàn cho quý khách rồi ạ. Cảm ơn quý khách đã báo trước!', 'Your reservation is cancelled. Thanks for letting us know!');
-    }
+
 
     let request = { intent: weakConsent ? 'unclear' : 'details' };
     if (!confirming && !action && currentOffer && yes) {
@@ -152,7 +172,7 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
       try {
         const quick = !continuing && ((!followingUp && numericAnswer(phrase, expected)) || (fastLocal && localQuestion(phrase, expected)));
         request = quick || await extract(unfinished, signal, {
-          now: local, expected, dishes, hasBooking: Boolean(saved), languageHint: en ? 'en' : 'vi',
+          now: local, expected, pendingAction: action ?? null, dishes, hasBooking: Boolean(saved), languageHint: en ? 'en' : 'vi',
           draft: {
             party: availabilityQuery?.party ?? draft.party, date: availabilityQuery?.date ?? draft.date, time: availabilityQuery?.time ?? draft.time,
             hasName: Boolean(draft.name), hasPhone: Boolean(draft.phone),
@@ -172,6 +192,41 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
     }
     signal.throwIfAborted();
     if (!request || typeof request !== 'object' || Array.isArray(request)) request = { intent: 'unclear' };
+    // A side question, acknowledgment or uncertain turn cannot fill or modify
+    // a form field just because a different field was expected.
+    if (['side_question','unrelated','ambiguous'].includes(request.relation) &&
+        ['details','book','change','cancel','confirm','decline'].includes(request.intent)) {
+      request = { intent: 'unclear' };
+    }
+        // Resolve the meaning only after extraction and validate it against the
+    // active pending action. The model never writes or confirms on its own.
+    if (!confirming && semanticConsent(request, action, phrase, continuing, text)) confirming = true;
+    pending = undefined;
+    if (request.intent === 'decline' && action && request.confirmationTarget === action &&
+        (!request.relation || request.relation === 'explicit_confirmation') &&
+        /(?:^| )(?:không|chưa|thôi|từ chối|no|not|decline|don't)(?: |$)/iu.test(phrase) && !text.includes('?') &&
+        !fields.some(k => request[k] != null)) {
+      if (action === 'cancel') draft = { ...saved };
+      expected = 'change';
+      return say('Em chưa thay đổi gì. Quý khách muốn sửa thông tin nào?', 'Nothing has changed. What would you like to adjust?');
+    }
+    if (confirming && action === 'cancel') {
+      if (!await bookings.cancel(saved)) return stale();
+      saved = undefined;
+      draft = {};
+      expected = undefined;
+      return say('Em đã hủy bàn cho quý khách rồi ạ. Cảm ơn quý khách đã báo trước!', 'Your reservation is cancelled. Thanks for letting us know!');
+    }
+    if (request.intent === 'confirm' || request.intent === 'decline') {
+      // A repeated explicit confirmation after a completed booking is an
+      // acknowledgment, not a new draft or a request to repeat all details.
+      if (!action && followingUp && saved && request.intent === 'confirm' &&
+          request.confirmationTarget === 'save' && !fields.some(k => request[k] != null)) {
+        return say('Em đã lưu đặt bàn rồi ạ. Mã đặt bàn là ', 'Your reservation is already saved. Your code is ') +
+          spokenDigits(saved.code) + '.';
+      }
+      request = { intent: confirming ? 'details' : 'unclear' };
+    }
     const knownIntents = ['book', 'change', 'cancel', 'details', 'hours', 'menu', 'more', 'availability', 'repeat', 'help', 'finish', 'other', 'restaurant_info', 'smalltalk', 'unclear', 'abuse'];
     const intent = knownIntents.includes(request.intent) ? request.intent
       : !request.intent && fields.some(k => request[k] != null) ? 'details' : 'unclear';
@@ -462,7 +517,7 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
     return say(editing ? 'Em đã đổi bàn cho quý khách rồi ạ.' : 'Vậy là em đã đặt bàn thử thành công rồi ạ!',
       editing ? 'Your booking is updated.' : 'Your demo table is confirmed.') +
       say(' Mã đặt bàn là ', ' Your code is ') + spokenDigits(code) + '.' +
-      say(' Quý khách còn cần em hỗ trợ gì nữa không ạ?', 'Is there anything else I can help you with?');
+      say(' Quý khách cần em hỗ trợ gì thêm không ạ?', ' Is there anything else I can help you with?');
 
     async function alternateTimes(requested, free, skipCode) {
       const hour = parseInt(requested.time, 10);
@@ -501,10 +556,9 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
   return async function* respond(text, signal, language, selectLanguage) {
     // A caller can interrupt speech, but an approved database write must settle
     // before the next turn examines the same draft.
-    if (writing) await writing;
+    if (writing) { try { await writing; } catch { /* previous turn already reported its failure */ } }
     signal.throwIfAborted();
-    const normalized = text.toLowerCase().normalize('NFC').replace(/[.,!?]/g, '').replace(/\s+/g, ' ').trim();
-    const committing = pending && YES.test(normalized) && !WEAK_CONFIRM.test(normalized);
+    const mayCommit = Boolean(pending);
     let spokenLanguage = language;
     const choose = (detected, nameOnly) => {
       const chosen = selectLanguage?.(detected, nameOnly);
@@ -514,7 +568,7 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
       return spokenLanguage;
     };
     const reply = answer(text, signal, language === 'en-US', choose);
-    if (committing) writing = reply;
+    if (mayCommit) writing = reply;
     try {
       const result = await reply;
       if (typeof result === 'string' && expected === 'more help') yield { followUp: true };

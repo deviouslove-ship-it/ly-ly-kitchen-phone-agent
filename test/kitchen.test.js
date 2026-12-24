@@ -713,3 +713,86 @@ test('mid-dialogue questions and corrections resume any missing field, not only 
     c.close();
   }
 });
+
+test('natural affirmations with self-reference and repeated words approve once and only speak receipt', async () => {
+  for(const phrase of ['anh xác nhận','Dạ, tôi xác nhận thông tin này','chị đồng ý nhé','Đúng rồi, xác nhận','yes, I confirm','mình chốt']) {
+    const c=await call([{...full,spokenLanguage:'vi'}]);
+    assert.match(await c.say('Đặt bàn bốn người', 'vi'), /Quý khách xác nhận/);
+    assert.equal(c.bookings.size,0,phrase);
+    const reply=await c.say(phrase, phrase.startsWith('yes')?'en':'vi');
+    assert.match(reply,/Mã đặt bàn|Your code/);
+    assert.doesNotMatch(reply,/Quý khách xác nhận|Shall I confirm|Demo An|2 0 2 5 5 5 0 1 4 2/);
+    assert.equal(c.bookings.size,1,phrase);
+    const repeat=await c.say('anh xác nhận','vi');
+    assert.match(repeat,/đã lưu đặt bàn.*Mã đặt bàn/);
+    assert.doesNotMatch(repeat,/Demo An|Quý khách xác nhận/);
+    assert.equal(c.bookings.size,1);
+    c.close();
+  }
+});
+
+test('semantic answers are judged against active approval, never commit mixed, unrelated, conditional, wrong-target, or question', async () => {
+  const samples=[
+    ['Hôm nay trời đẹp quá',{intent:'confirm',confirmationTarget:'save'},false],
+    ['Anh xác nhận nhưng muốn dời sang 7 giờ',{intent:'change',time:'19:00'},false],
+    ['Anh chưa đồng ý',{intent:'confirm',confirmationTarget:'save'},false],
+    ['OK nha',{intent:'confirm',confirmationTarget:'save'},false],
+    ['Anh xác nhận?',{intent:'confirm',confirmationTarget:'save'},false],
+    ['Nếu còn chỗ thì anh đồng ý',{intent:'confirm',confirmationTarget:'save'},false],
+    ['Anh đồng ý hủy bàn này',{intent:'confirm',confirmationTarget:'cancel'},false],
+    ['Quán có món chay không?',{intent:'restaurant_info',topic:'vegetarian'},false],
+    ['Mọi thông tin em vừa đọc đều chính xác, cứ tiến hành giúp anh',{intent:'confirm',confirmationTarget:'save'},true],
+    ['Anh nhất trí với toàn bộ thông tin em vừa nói',{intent:'confirm',confirmationTarget:'save'},true]
+  ];
+  for(const [phrase,decision,approve] of samples) {
+    const seen=[];
+    const c=await call(async (txt,sig,ctx)=>{
+      seen.push(ctx);
+      return seen.length===1?{...full,spokenLanguage:'vi'}:{...decision,spokenLanguage:'vi'};
+    });
+    await c.say('Đặt bàn bốn người','vi');
+    const reply=await c.say(phrase,'vi');
+    assert.equal(c.bookings.size,Number(approve),phrase);
+    if(!['Anh xác nhận?','OK nha'].includes(phrase)) assert.equal(seen.at(-1).pendingAction,'save',phrase);
+    if(approve) assert.match(reply,/Mã đặt bàn/);
+    else assert.match(reply,/xác nhận|món chay|phở chay/);
+    if(decision.intent==='change') {
+      assert.match(reply,/19 giờ/);assert.match(await c.say('anh xác nhận','vi'),/Mã đặt bàn/);
+      assert.equal([...c.bookings.values()][0].time,'19:00');
+    }
+    c.close();
+  }
+});
+
+test('semantic approval cannot create a booking without the active question and must match cancellation target',async()=>{
+  const c=await call([{intent:'confirm',confirmationTarget:'save',spokenLanguage:'vi'}]);
+  assert.match(await c.say('Anh nhất trí với thông tin','vi'),/chưa nghe rõ/);
+  assert.equal(c.bookings.size,0);c.close();
+  const d=await call([{...full,spokenLanguage:'vi'},{intent:'cancel',spokenLanguage:'vi'},
+    {intent:'confirm',confirmationTarget:'save',spokenLanguage:'vi'},{intent:'confirm',confirmationTarget:'cancel',spokenLanguage:'vi'}]);
+  await d.say('Đặt bàn','vi');await d.say('anh xác nhận','vi');
+  assert.match(await d.say('Anh muốn hủy bàn','vi'),/xác nhận hủy/);
+  assert.match(await d.say('Anh nhất trí với thông tin','vi'),/xác nhận hủy/);
+  assert.equal(d.bookings.size,1);
+  assert.match(await d.say('Anh đồng ý hủy bàn này','vi'),/đã hủy/);
+  assert.equal(d.bookings.size,0);d.close();
+});
+
+test('a semantically unrelated or ambiguous answer cannot become a booking field or approval', async () => {
+  const c=await call([
+    {...initial,relation:'new_request'},
+    {intent:'details',relation:'side_question',name:'Cho anh hỏi món ăn',spokenLanguage:'vi'},
+    {intent:'details',relation:'answers_current',name:'Demo An',spokenLanguage:'vi'},
+    {intent:'details',relation:'answers_current',phone:full.phone,spokenLanguage:'vi'},
+    {intent:'confirm',relation:'side_question',confirmationTarget:'save',spokenLanguage:'vi'},
+  ]);
+  assert.match(await c.say('Đặt bàn bốn người vào sáu giờ tối','vi'),/xin tên/);
+  assert.match(await c.say('Cho anh hỏi món ăn','vi'),/xin tên/);
+  assert.match(await c.say('Tên Demo An','vi'),/số liên hệ/);
+  assert.match(await c.say(full.phone,'vi'),/Demo An.*xác nhận/);
+  assert.match(await c.say('Anh hỏi thông tin xác nhận thế nào','vi'),/xác nhận/);
+  assert.equal(c.bookings.size,0);
+  assert.match(await c.say('anh xác nhận','vi'),/Mã đặt bàn/);
+  assert.equal(c.bookings.size,1);
+  c.close();
+});
