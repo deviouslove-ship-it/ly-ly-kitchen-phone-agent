@@ -552,14 +552,14 @@ test('cancelling remains pending across an interrupted readback but weak consent
   c.close();
 });
 
-test('production local FAQ shortcuts eliminate model calls and use polite Vietnamese address', async () => {
+test('production local FAQ shortcuts eliminate model calls and use neutral polite Vietnamese address', async () => {
   let calls = 0;
   const respond = createReceptionist({ bookings: fakeBookings(new Map()), now,
     extract: async () => { calls++; throw new Error('read-only FAQs should be local'); } });
   const say = async (text, lang = 'vi-VN') => (await Array.fromAsync(respond(text, new AbortController().signal, lang)))
     .filter(x => typeof x === 'string').join('');
   assert.match(await say('Anh hỏi quán mở cửa lúc mấy giờ'), /^Dạ, quán em.*11 giờ.*21 giờ ạ/);
-  assert.match(await say('Phở bò bao nhiêu tiền'), /Dạ, phở bò bên em giá 12 euro.*anh muốn đặt bàn/i);
+  assert.match(await say('Phở bò bao nhiêu tiền'), /Dạ, phở bò bên em giá 12 euro.*quý khách muốn đặt bàn/i);
   assert.match(await say('what time do you close','en-US'), /We open daily.*10 PM/);
   assert.equal(calls,0);
 });
@@ -576,14 +576,14 @@ test('fast exact party answer, contact-only capacity cache and compound safety p
     throw Error('unexpected '+text);
   }});
   const say = async text => (await Array.fromAsync(respond(text,new AbortController().signal,'vi-VN'))).filter(x=>typeof x==='string').join('');
-  assert.match(await say('Anh muốn đặt bàn tối nay'), /em xin hỏi anh có mấy người/i);
+  assert.match(await say('Anh muốn đặt bàn tối nay'), /em xin hỏi quý khách có mấy người/i);
   const beforeParty = calls;
   assert.match(await say('4 người'), /tên/);
   assert.equal(calls,beforeParty);
   const beforeContact = reads;
   assert.match(await say('tên là Demo An'), /số liên hệ/);
   assert.equal(reads,beforeContact); // same slot and party; contact-only turn
-  assert.match(await say(full.phone), /em xin nhắc lại.*4 người.*18 giờ.*anh xác nhận/i);
+  assert.match(await say(full.phone), /em xin nhắc lại.*4 người.*18 giờ.*quý khách xác nhận/i);
   assert.equal(reads,beforeContact);
   assert.equal(rows.size,0);
   assert.match(await say('Đổi sang 20 giờ và 5 người'), /5 người.*20 giờ.*xác nhận/);
@@ -626,6 +626,18 @@ test('polite address adjustment does not alter a caller name inside readback', a
   const respond=createReceptionist({bookings:fakeBookings(rows),now,extract:async ()=>({...full,name:'Bạn An',spokenLanguage:'vi'})});
   const answer=(await Array.fromAsync(respond('Anh muốn đặt bàn',new AbortController().signal,'vi-VN'))).filter(x=>typeof x==='string').join('');
   assert.match(answer,/tên Bạn An/);
-  assert.match(answer,/Anh xác nhận/);
+  assert.match(answer,/Quý khách xác nhận/);
   assert.equal(rows.size,0);
+});
+
+test('all callers receive the same quý khách honorific regardless of self-address', async () => {
+  const make = () => createReceptionist({bookings:fakeBookings(new Map()), now, extract:async ()=>({...full,spokenLanguage:'vi'})});
+  const outputs=[];
+  for(const text of ['Anh muốn đặt bàn','Chị muốn đặt bàn','Tôi muốn đặt bàn']){
+    const response=(await Array.fromAsync(make()(text,new AbortController().signal,'vi-VN'))).filter(x=>typeof x==='string').join('');
+    assert.match(response,/Dạ, em xin nhắc lại.*Quý khách xác nhận/);
+    assert.doesNotMatch(response,/Anh xác nhận|Chị xác nhận|Mình xác nhận/);
+    outputs.push(response);
+  }
+  assert.equal(new Set(outputs).size,1);
 });
