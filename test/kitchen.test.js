@@ -653,3 +653,63 @@ test('friendly Vietnamese confirmation is spoken only after real save and preser
   assert.equal(c.bookings.size, 1);
   c.close();
 });
+
+test('Vietnamese customer interrupts name question for menu; wrong STT and model labels cannot switch voice or lose draft', async () => {
+  const rows = new Map(), seen = [], out = [];
+  const respond = createReceptionist({bookings:fakeBookings(rows), now,
+    extract: async (text, signal, ctx) => {
+      seen.push({text, ...ctx});
+      if (text === 'Đặt bàn bốn người lúc sáu giờ tối') return {...initial, spokenLanguage:'vi'};
+      if (text === 'Cho anh hỏi menu có món gì ngon?') return {intent:'menu', spokenLanguage:'en'};
+      if (text === 'Alex') return {intent:'details', name:'Alex', spokenLanguage:'en'};
+      if (text === 'Would you tell me your opening hours?') return {intent:'hours', spokenLanguage:'vi'};
+      if (text === 'Quán có phở bò không?') return {intent:'menu',dish:2,spokenLanguage:'en'};
+      throw Error('unexpected '+text);
+    }});
+  const s=createSession({respond,send:m=>out.push(m)});
+  await s.onMessage({type:'setup',callSid:'CAregression'});
+  out.length=0;
+  const say = async (voicePrompt, lang='en') => {
+    await s.onMessage({type:'prompt',voicePrompt,lang,last:true});
+    return out.at(-1).token;
+  };
+  assert.match(await say('Đặt bàn bốn người lúc sáu giờ tối'),/xin tên/);
+  await s.onMessage({type:'interrupt',utteranceUntilInterrupt:'Quý khách cho em xin tên'});
+  assert.match(await say('Cho anh hỏi menu có món gì ngon?'),/Phở bò.*xin tên/);
+  assert.match(await say('menu'),/Phở bò.*xin tên/);
+  assert.deepEqual(seen.at(-1).draft,{party:4,date:full.date,time:full.time,hasName:false,hasPhone:false});
+  assert.match(await say('Alex'),/số liên hệ/);
+  assert.equal(out.filter(m=>m.type==='language').length,0);
+  assert.match(await say('Would you tell me your opening hours?','vi'),/We open daily.*contact number/);
+  assert.match(await say('Quán có phở bò không?','en'),/phở bò.*số điện thoại/i);
+  assert.match(await say(full.phone,'en'),/4 người.*18 giờ.*Alex.*xác nhận/);
+  assert.deepEqual(out.filter(m=>m.type==='language').map(m=>m.ttsLanguage),['en-US','vi-VN']);
+  assert.equal(rows.size,0);
+  assert.match(await say('xác nhận','en'),/Mã đặt bàn/);
+  assert.equal(rows.size,1);
+  assert.deepEqual({...rows.values().next().value,revision:undefined,code:undefined},
+    {date:full.date,time:full.time,party:4,name:'Alex',phone:full.phone,revision:undefined,code:undefined});
+  s.close();
+});
+
+test('mid-dialogue questions and corrections resume any missing field, not only the menu/name example', async () => {
+  const cases = [
+    [{party:4,date:full.date,time:full.time}, 'Quán mở cửa giờ nào vậy?', {intent:'hours'}, /mở cửa.*xin tên/],
+    [{party:4,date:full.date,time:full.time,name:'Alex'}, 'Bên quán có món chay không?', {intent:'restaurant_info',topic:'vegetarian'}, /phở chay.*số điện thoại/],
+    [{party:4,date:full.date}, 'Quán mình nằm ở đâu?', {intent:'restaurant_info',topic:'location'}, /địa chỉ.*mấy giờ/],
+    [{party:4,date:full.date,time:full.time}, '19 giờ có còn bàn cho hai người không?', {intent:'availability',date:full.date,time:'19:00',party:2}, /còn 16 chỗ.*xin tên/],
+    [{party:4,date:full.date,time:full.time,name:'Alex'}, 'Đổi sang bảy giờ tối giúp em', {intent:'change',time:'19:00'}, /19 giờ.*số liên hệ/],
+    [{party:4,date:full.date,time:full.time}, 'Hôm nay ngoài trời đẹp quá', {intent:'other'}, /chỉ hỗ trợ.*xin tên/],
+    [{party:4,date:full.date,time:full.time,name:'Alex'}, 'Món này có gây dị ứng không?', {intent:'restaurant_info',topic:'allergies'}, /chưa có thông tin.*số điện thoại/],
+  ];
+  for (const [draft, question, intent, expected] of cases) {
+    const c=await call([{intent:'book',spokenLanguage:'vi',...draft},{...intent,spokenLanguage:'en'}]);
+    await c.say('Em cần đặt một bàn', 'vi');
+    await c.interrupt();
+    const reply=await c.say(question,'en');
+    assert.match(reply,expected,question);
+    assert.equal(c.output.filter(m=>m.type==='language').length,0,question);
+    assert.equal(c.bookings.size,0,question);
+    c.close();
+  }
+});

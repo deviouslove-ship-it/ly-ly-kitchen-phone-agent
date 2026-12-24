@@ -1,3 +1,4 @@
+import { resolveCallerLanguage } from './language.js';
 const ENGLISH_GREETING = 'Welcome to Ly Ly Vietnamese Kitchen! Ask about our menu or book a demo table in English or Vietnamese.';
 const MESSAGES = {
   'vi-VN': {
@@ -16,24 +17,6 @@ const MESSAGES = {
   },
 };
 
-
-function callerLanguage(text, lang, current) {
-  // Numeric answers carry no language signal. Ignore a noisy STT tag on these turns.
-  if (/^[\s\d+().:h-]+$/iu.test(text)) return current;
-  const words = text.toLowerCase().normalize('NFC').match(/\p{L}+/gu) ?? [];
-  if (words.some(word => /[đ\p{M}]/u.test(word.normalize('NFD')))) return 'vi-VN';
-  // Multilingual STT normally reports a primary tag. Accept regional tags too.
-  if (typeof lang === 'string') {
-    const primary = lang.toLowerCase().split('-')[0];
-    if (primary === 'en') return 'en-US';
-    if (primary === 'vi') return 'vi-VN';
-  }
-  const vi = words.filter(word => /^(dat|ban|nguoi|thuc|don|gio|xin|chao|doi|huy|toi|mai|nay|ten|mo|nhe)$/.test(word));
-  const en = words.filter(word =>
-    /^(the|table|book|booking|menu|hours|cancel|tonight|change|please|english|i|we|you|yes|no|what|hello|hi|open|four|confirm)$/.test(word));
-  if (vi.length || en.length) return vi.length >= en.length ? 'vi-VN' : 'en-US';
-  return current;
-}
 
 function cleanSpokenChunk(part) {
   return part.replace(/[*_`#]+/g, '');
@@ -147,12 +130,10 @@ export function createSession({ send, respond, maxTurns = 18, turnMs = 9000, slo
     clearWait();
     if (turns >= maxTurns) return finish();
     if (active) interrupt();
-    let next = callerLanguage(text, message.lang, language);
-    // Resolve the language before speaking, without letting interrupted turns switch voices.
-    const selectLanguage = detected => {
-      if (detected === 'neutral') next = language;
-      if (detected === 'vi') next = 'vi-VN';
-      if (detected === 'en') next = 'en-US';
+    const previousLanguage = language, firstTurn = turns === 0;
+    let next = resolveCallerLanguage(text, previousLanguage, message.lang, undefined, false, firstTurn);
+    const selectLanguage = (detected, nameOnly = false) => {
+      next = resolveCallerLanguage(text, previousLanguage, message.lang, detected, nameOnly, firstTurn);
       return next;
     };
     const useVoice = () => {

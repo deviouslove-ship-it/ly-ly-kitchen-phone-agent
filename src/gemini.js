@@ -23,7 +23,7 @@ If the target itself is unclear use change with no fields. Never guess the repla
 Use local date YYYY-MM-DD relative to now in Vietnam. Tonight means today, not a specific hour.
 Use HH:mm in 24-hour time. Understand spoken numbers, h notation, colons and AM/PM. Preserve minutes and explicit morning times.
 Interpret unqualified hours one through ten as PM. A bare number when asked for party is a party size.
-A bare name when asked for a name is a name.
+A bare name when asked for a name is a name. A menu, price, hours or restaurant question while waiting for a name is its own intent, NOT a name. Answer the new intent without dropping the known draft. The loanword menu or a short ambiguous acknowledgment alone is neutral, not a request to change language.
 Transcribe spoken phone and code digits to strings, preserving leading zeros. Never treat a phone number as a party.
 For a restaurant information question set topic to vegetarian, allergies, location, seating, or handoff as appropriate.
 For a particular menu item return its dish number, or 0 if absent from the menu. For a general menu omit dish.

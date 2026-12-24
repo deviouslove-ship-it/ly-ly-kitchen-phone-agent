@@ -59,7 +59,8 @@ function localQuestion(text, expected) {
     return { intent: 'hours', spokenLanguage: 'en' };
   if (/^(?:thuc don|xem thuc don|cho (?:anh|chi|minh|em) xem thuc don|quan co mon gi|nghe them mon)$/.test(v))
     return { intent: v === 'nghe them mon' ? 'more' : 'menu', spokenLanguage: 'vi' };
-  if (/^(?:menu|show me the menu|what is on the menu|more dishes|more options)$/.test(v))
+  if (v === 'menu') return { intent: 'menu', spokenLanguage: 'neutral' };
+  if (/^(?:show me the menu|what is on the menu|more dishes|more options)$/.test(v))
     return { intent: /more/.test(v) ? 'more' : 'menu', spokenLanguage: 'en' };
   for (let i = 0; i < MENU.length; i++) {
     const vi = fold(MENU[i][0]), en = fold(MENU[i][1]);
@@ -158,7 +159,11 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
           },
         });
         signal.throwIfAborted();
-        if (selectLanguage) en = selectLanguage(quick ? (quick.spokenLanguage ?? 'neutral') : request.spokenLanguage) === 'en-US';
+        if (selectLanguage) {
+          const nameOnly = request?.intent === 'details' && typeof request.name === 'string' &&
+            fold(request.name) === fold(text) && !fields.some(k => k !== 'name' && request[k] != null);
+          en = selectLanguage(quick ? (quick.spokenLanguage ?? 'neutral') : request?.spokenLanguage, nameOnly) === 'en-US';
+        }
         unfinished = '';
       } catch (error) {
         if (!signal.aborted) unfinished = '';
@@ -501,8 +506,8 @@ export function createReceptionist({ extract, bookings, now = Date.now, fastLoca
     const normalized = text.toLowerCase().normalize('NFC').replace(/[.,!?]/g, '').replace(/\s+/g, ' ').trim();
     const committing = pending && YES.test(normalized) && !WEAK_CONFIRM.test(normalized);
     let spokenLanguage = language;
-    const choose = detected => {
-      const chosen = selectLanguage?.(detected);
+    const choose = (detected, nameOnly) => {
+      const chosen = selectLanguage?.(detected, nameOnly);
       if (chosen === 'vi-VN' || chosen === 'en-US') spokenLanguage = chosen;
       else if (detected === 'vi') spokenLanguage = 'vi-VN';
       else if (detected === 'en') spokenLanguage = 'en-US';
